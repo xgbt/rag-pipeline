@@ -7,6 +7,8 @@ from typing import Protocol
 
 
 class EmbeddingClient(Protocol):
+    """Transport boundary; batching and vector validation belong to the pipeline."""
+
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 
 

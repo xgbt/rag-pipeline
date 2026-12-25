@@ -1,0 +1,1 @@
+{"schema_version":"0.1.0","case_id":"squat-knee-001","question":"深蹲时膝盖应该朝哪里？","expected_chunk_ids":["chunk-1"],"expected_section_ids":["section-2"],"metadata_filters":{"category":"strength"},"dataset_version":"2026-12-25","notes":""}

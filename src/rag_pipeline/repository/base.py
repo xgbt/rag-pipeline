@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
-from rag_pipeline.schema import Chunk, Doc
+from rag_pipeline.schema import ActiveVersion, VersionPublication
 
 
+@runtime_checkable
 class Repository(Protocol):
-    def save(self, doc: Doc, chunks: Sequence[Chunk]) -> None: ...
+    def get_active_version(self, source_uri: str) -> ActiveVersion | None:
+        """Return the active version for a logical document, if one exists."""
+        ...
+
+    def publish_version(self, publication: VersionPublication) -> None:
+        """Atomically persist a document version and switch the active pointer.
+
+        Implementations must roll back every write if any part of the publication fails.
+        """
+        ...
