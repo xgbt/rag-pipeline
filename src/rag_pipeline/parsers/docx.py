@@ -151,7 +151,19 @@ def _heading_level(style_name: str) -> int | None:
 
 
 def _render_docx_table(table: Table) -> str:
-    return render_markdown_table([[cell.text for cell in row.cells] for row in table.rows])
+    # 合并单元格会在多行多列重复返回同一个底层 <w:tc>，仅锚点保留内容，覆盖位置留空。
+    seen: set[object] = set()
+    rows: list[list[str]] = []
+    for row in table.rows:
+        cells: list[str] = []
+        for cell in row.cells:
+            if cell._tc in seen:
+                cells.append("")
+            else:
+                seen.add(cell._tc)
+                cells.append(cell.text)
+        rows.append(cells)
+    return render_markdown_table(rows)
 
 
 def _docx_core_metadata(document: DocxDocument) -> dict[str, JsonValue]:

@@ -51,6 +51,11 @@ def test_merged_cells_docx_uses_native_with_layout_warning() -> None:
     assert parsed.parser_info.metadata["probe"]["complexity_reasons"] == ["merged_cells"]
     assert parsed.warnings[-1].code == "docx_layout_approximation"
     assert "合并单元格" in parsed.warnings[-1].message
+    assert "| 合并表头 |  | 说明 |" in parsed.normalized_markdown
+    assert "| 项目 A | 10 | 备注 |" in parsed.normalized_markdown
+    assert "| 项目 B | 20 |  |" in parsed.normalized_markdown
+    assert parsed.normalized_markdown.count("合并表头") == 1
+    assert parsed.normalized_markdown.count("备注") == 1
 
 
 def test_inline_image_docx_is_detected_as_body_drawing() -> None:

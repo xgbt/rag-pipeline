@@ -260,10 +260,10 @@ def make_complex_merged_docx() -> bytes:
     table.cell(0, 2).text = "说明"
     table.cell(1, 0).text = "项目 A"
     table.cell(1, 1).text = "10"
+    table.cell(1, 2).merge(table.cell(2, 2))
     table.cell(1, 2).text = "备注"
     table.cell(2, 0).text = "项目 B"
     table.cell(2, 1).text = "20"
-    table.cell(2, 2).text = "备注"
 
     buffer = BytesIO()
     document.save(buffer)

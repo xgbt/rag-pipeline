@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from contextlib import redirect_stdout
 from dataclasses import dataclass, replace
+from io import StringIO
 from itertools import pairwise
 from typing import cast
 
@@ -135,6 +137,12 @@ def _unique(items: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(items))
 
 
+def _find_tables(page: pymupdf.Page) -> pymupdf.table.TableFinder | None:
+    """调用 find_tables 并屏蔽 PyMuPDF 首次探测写入 stdout 的提示。"""
+    with redirect_stdout(StringIO()):
+        return cast(pymupdf.table.TableFinder | None, page.find_tables())
+
+
 def _measure_tables(
     page: pymupdf.Page,
     *,
@@ -143,7 +151,7 @@ def _measure_tables(
 ) -> tuple[tuple[_TableMetrics, ...], bool]:
     try:
         # find_tables 在部分路径下可能返回 None（1.28 类型标注未体现），统一按无表格处理。
-        finder = page.find_tables()
+        finder = _find_tables(page)
     except Exception:
         return (), True
     if finder is None:
@@ -386,7 +394,7 @@ def _page_blocks(page: pymupdf.Page) -> tuple[list[_PageBlock], int, bool]:
     table_blocks: list[_TableBlock] = []
     table_rects: list[pymupdf.Rect] = []
     try:
-        finder = page.find_tables()
+        finder = _find_tables(page)
     except Exception:
         finder = None
         table_probe_failed = True
