@@ -1,4 +1,4 @@
-"""Pipeline orchestration."""
+"""流水线编排。"""
 
 from rag_pipeline.pipeline.ingest import IngestPipeline
 

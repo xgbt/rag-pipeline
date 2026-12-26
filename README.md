@@ -1,6 +1,11 @@
-# RAG Pipeline Skeleton
+# RAG Pipeline
 
-当前仓库只保留可运行的项目骨架、版本化数据契约和接口，不包含解析、切片、Embedding、数据库写入或任何业务策略实现。
+面向健身知识库的离线 RAG 数据摄取与评测流水线。当前已完成 M0 版本化契约和 M1
+分层解析（Markdown/纯文本/PDF/DOCX 路由与 RapidOCR 轻量 OCR）；
+切片、增量向量化、数据库入库与评测命令将按 `ROADMAP.md` 继续推进。CLI 的 `ingest`
+已支持单文件解析并输出摘要或 JSON，`eval` 仍是占位实现。
+
+完整架构说明见 `docs/ARCHITECTURE.md`。
 
 ## 当前结构
 
@@ -8,16 +13,19 @@
 rag-pipeline/
 ├── pyproject.toml
 ├── src/rag_pipeline/
-│   ├── cli.py             # ingest / eval 命令占位
+│   ├── cli.py             # ingest 单文件解析 / eval 命令占位
 │   ├── config.py          # pydantic-settings 配置
 │   ├── errors.py          # 稳定的错误分类与序列化
 │   ├── schema.py          # 版本化摄取与评测契约
+│   ├── parsers/           # M1：文件读取、探针路由与分层解析
 │   ├── pipeline/          # 编排入口占位
 │   ├── strategies/        # Parser / Chunker / MetadataExtractor 接口
 │   ├── clients/           # Embedding / Rerank 接口
 │   └── repository/        # Repository 接口
 ├── eval/                  # 评估数据格式说明
+├── docs/ARCHITECTURE.md   # 项目架构文件（随开发持续更新）
 ├── tests/fixtures/        # 离线解析样例说明与轻量文本样例
+├── tests/fixture_builders.py # 确定性生成 PDF/DOCX 测例
 └── tests/                 # 骨架测试
 ```
 
@@ -26,17 +34,34 @@ rag-pipeline/
 ```bash
 uv sync
 uv run rag-pipeline --help
-uv run rag-pipeline ingest demo.md
+uv run rag-pipeline ingest tests/fixtures/frontmatter.md
+uv run rag-pipeline ingest tests/fixtures/frontmatter.md --json
 uv run rag-pipeline eval
 uv run pytest
 ```
 
-目前 `ingest` 和 `eval` 只打印占位信息，不会读写文件、调用外部服务或操作数据库。
+解析库已可用：
+
+```bash
+uv run python -c 'from rag_pipeline.parsers import FileParser, load_doc; print(FileParser().parse(load_doc("tests/fixtures/frontmatter.md")).title)'
+```
+
+扫描或低文本密度 PDF 走 RapidOCR 轻量 OCR；OCR 是可选依赖，默认安装不会加载。按需启用：
+
+```bash
+uv sync --extra ocr
+```
+
+复杂表格 PDF 与复杂版式 DOCX 使用原生解析并记录版式告警；RapidOCR 安装后使用包内
+ONNX 模型，无需下载大模型文件。
+
+`ingest` 当前只完成单文件解析并打印摘要（`--json` 输出完整 `ParsedDocument`），
+不会切片、向量化或写入数据库；`eval` 仍只打印占位信息。
 
 ## 下一步
 
-当前契约版本为 `0.1.0`。下一步：
+当前契约版本为 `0.1.0`，M0/M1 已落地。下一步：
 
-1. 补齐 M0 的二进制 fixture 生成脚本或轻量测试替身。
-2. 进入 M1，实现 Markdown/纯文本解析和 PDF/DOCX 路由探针。
-3. 用真实本地 PDF 做人工 smoke test，但默认测试保持离线且不依赖本机绝对路径。
+1. 进入 M2：按标题构建章节树、递归切片、表格保护、上下文前缀与领域标签。
+2. 同步更新 `docs/ARCHITECTURE.md` 的里程碑状态与切片设计。
+3. 用真实本地 `rag_sources/` 做人工 smoke test，默认测试保持离线且不依赖本机绝对路径。

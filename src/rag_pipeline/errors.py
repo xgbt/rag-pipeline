@@ -1,4 +1,4 @@
-"""Structured error categories for pipeline boundaries."""
+"""流水线边界使用的结构化错误分类。"""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from pydantic import JsonValue
 
 
 class ErrorCode(StrEnum):
-    """Stable machine-readable error categories."""
+    """稳定的机器可读错误分类。"""
 
     UNSUPPORTED_INPUT = "unsupported_input"
     PARSE_FAILED = "parse_failed"
@@ -19,7 +19,7 @@ class ErrorCode(StrEnum):
 
 
 class RagPipelineError(Exception):
-    """Base exception carrying a stable category and JSON-safe context."""
+    """携带稳定分类与 JSON 安全上下文的异常基类。"""
 
     code: ClassVar[ErrorCode]
     retryable: ClassVar[bool] = False
@@ -37,7 +37,7 @@ class RagPipelineError(Exception):
         self.details: dict[str, JsonValue] = dict(details or {})
 
     def to_dict(self) -> dict[str, JsonValue]:
-        """Return a JSON-safe representation suitable for logs and reports."""
+        """返回适合日志与报告的 JSON 安全表示。"""
 
         payload: dict[str, JsonValue] = {
             "code": self.code.value,
@@ -49,25 +49,25 @@ class RagPipelineError(Exception):
 
 
 class UnsupportedInputError(RagPipelineError):
-    """The input type or feature is intentionally unsupported."""
+    """输入类型或功能被明确判定为不支持。"""
 
     code = ErrorCode.UNSUPPORTED_INPUT
 
 
 class ParseFailedError(RagPipelineError):
-    """The input was supported but could not be parsed safely."""
+    """输入类型受支持，但无法被安全解析。"""
 
     code = ErrorCode.PARSE_FAILED
 
 
 class ContractValidationError(RagPipelineError):
-    """A parsed or externally produced value violated its contract."""
+    """解析产物或外部产生的值违反了契约。"""
 
     code = ErrorCode.VALIDATION_FAILED
 
 
 class RetryableFailureError(RagPipelineError):
-    """A transient dependency failure may succeed when retried."""
+    """可重试的临时依赖失败。"""
 
     code = ErrorCode.RETRYABLE_FAILURE
     retryable = True

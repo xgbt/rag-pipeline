@@ -15,14 +15,11 @@ def test_cli_help_lists_commands() -> None:
     assert "eval" in result.output
 
 
-def test_cli_commands_are_runnable_placeholders() -> None:
+def test_cli_eval_command_is_runnable_placeholder() -> None:
     runner = CliRunner()
 
-    ingest_result = runner.invoke(app, ["ingest", "demo.md"])
     eval_result = runner.invoke(app, ["eval"])
 
-    assert ingest_result.exit_code == 0
-    assert "[todo] ingest: demo.md" in ingest_result.output
     assert eval_result.exit_code == 0
     assert "[todo] eval: eval/golden.jsonl" in eval_result.output
 

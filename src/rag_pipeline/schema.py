@@ -1,4 +1,4 @@
-"""Versioned contracts shared across ingestion, evaluation, and persistence."""
+"""跨摄取、评测与持久化共享的版本化数据契约。"""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ SHA256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
 class ContractModel(BaseModel):
-    """Base for immutable, versioned, JSON-safe boundary contracts."""
+    """不可变、带版本且 JSON 安全的边界契约基类。"""
 
     model_config = ConfigDict(
         extra="forbid",
@@ -40,10 +40,10 @@ class ContractModel(BaseModel):
 
 
 class Doc(ContractModel):
-    """Raw input document supplied to a parser.
+    """提供给解析器的原始输入文档。
 
-    ``raw_content`` is represented as bytes in Python and as base64 text in JSON so
-    binary formats can cross process boundaries without lossy decoding.
+    ``raw_content`` 在 Python 中使用 bytes，在 JSON 中使用 base64 文本，
+    使二进制格式可以无损跨进程传输。
     """
 
     source_uri: Identifier
@@ -69,7 +69,7 @@ class Doc(ContractModel):
 
 
 class PageMapping(ContractModel):
-    """Maps a character range in normalized Markdown to source pages."""
+    """把规范化 Markdown 的字符区间映射到源文档页码。"""
 
     markdown_start: int = Field(ge=0)
     markdown_end: int = Field(ge=0)
@@ -86,7 +86,7 @@ class PageMapping(ContractModel):
 
 
 class ParserInfo(ContractModel):
-    """Identifies the parser path used for a document."""
+    """标识文档实际使用的解析路径。"""
 
     name: Identifier
     version: Identifier | None = None
@@ -96,7 +96,7 @@ class ParserInfo(ContractModel):
 
 
 class ParseWarning(ContractModel):
-    """A non-fatal parser finding that callers must preserve or surface."""
+    """解析阶段的非致命发现，调用方需要保留或显式呈现。"""
 
     code: Identifier
     message: NonEmptyText
@@ -105,7 +105,7 @@ class ParseWarning(ContractModel):
 
 
 class SectionNode(ContractModel):
-    """A stable node in the parsed document's section hierarchy."""
+    """解析文档章节层级中的稳定节点。"""
 
     section_id: Identifier
     parent_id: Identifier | None = None
@@ -131,7 +131,7 @@ class SectionNode(ContractModel):
 
 
 class ParsedDocument(ContractModel):
-    """Normalized parser output shared by every file format."""
+    """所有文件格式共享的规范化解析输出。"""
 
     source_uri: Identifier
     title: str = ""
@@ -169,7 +169,7 @@ class ParsedDocument(ContractModel):
 
 
 class ChunkDraft(ContractModel):
-    """A deterministic chunk candidate before embedding."""
+    """向量化之前的确定性切片候选。"""
 
     chunk_id: Identifier
     section_id: Identifier
@@ -181,14 +181,14 @@ class ChunkDraft(ContractModel):
 
 
 class ChunkIdentity(ContractModel):
-    """The minimum identity needed to compare an active chunk with a draft."""
+    """比较生效切片与草稿切片所需的最小身份信息。"""
 
     chunk_id: Identifier
     chunk_hash: SHA256
 
 
 class DocumentVersionScope(ContractModel):
-    """Document and version boundary for a delta-planning task."""
+    """增量计划任务对应的文档与版本边界。"""
 
     source_uri: Identifier
     base_version_id: Identifier | None = None
@@ -197,7 +197,7 @@ class DocumentVersionScope(ContractModel):
 
 
 class DeltaPlan(ContractModel):
-    """The read-only plan produced before any embedding or persistence work."""
+    """在向量化与持久化之前生成的只读增量计划。"""
 
     document: DocumentVersionScope
     unchanged: list[Identifier] = Field(default_factory=list)
@@ -226,7 +226,7 @@ class DeltaPlan(ContractModel):
 
 
 class EmbeddingRecord(ContractModel):
-    """A validated vector response associated with one chunk draft."""
+    """与单个切片草稿关联且已校验的向量结果。"""
 
     chunk_id: Identifier
     chunk_hash: SHA256
@@ -246,7 +246,7 @@ class EmbeddingRecord(ContractModel):
 
 
 class ReadyChunk(ContractModel):
-    """A chunk draft and its verified embedding, ready for publication."""
+    """切片草稿及其已校验向量，可进入发布阶段。"""
 
     draft: ChunkDraft
     embedding: EmbeddingRecord
@@ -261,7 +261,7 @@ class ReadyChunk(ContractModel):
 
 
 class ActiveVersion(ContractModel):
-    """The active persisted version used as the baseline for a later ingestion."""
+    """已持久化的生效版本，用作后续增量摄取的基线。"""
 
     source_uri: Identifier
     version_id: Identifier
@@ -277,7 +277,7 @@ class ActiveVersion(ContractModel):
 
 
 class VersionPublication(ContractModel):
-    """Everything a repository needs to atomically publish one document version."""
+    """仓库原子发布单个文档版本所需的全部信息。"""
 
     document: ParsedDocument
     version_id: Identifier
@@ -319,7 +319,7 @@ class VersionPublication(ContractModel):
 
 
 class GoldenCase(ContractModel):
-    """One retrieval evaluation row stored in ``eval/golden.jsonl``."""
+    """``eval/golden.jsonl`` 中的一行检索评测用例。"""
 
     case_id: Identifier
     question: NonEmptyText

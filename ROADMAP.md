@@ -1,18 +1,18 @@
 # RAG Pipeline Roadmap
 
-> 状态：Draft v0.1  
+> 状态：M0、M1 已完成；下一步 M2
 > 目标：构建一条可增量运行、可回归评测的离线 RAG 数据处理流水线，并以统一契约向在线 Go 检索服务提供 PostgreSQL 中的切片、向量、全文索引和元数据。
 
 ## 当前基线
 
-仓库目前是可运行的 Python 3.12 骨架：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。已有 `RAG_` 前缀配置、Typer CLI 占位命令和离线契约测试；二进制解析 fixture 在 M1 落地，尚未实现真实解析、切片、Embedding、数据库写入或评测。
+仓库目前是可运行的 Python 3.12 骨架：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；CLI `ingest` 已支持单文件解析摘要/JSON 输出；架构说明见 `docs/ARCHITECTURE.md`。尚未实现切片、Embedding、数据库写入或评测。
 
 ## 路线图总览
 
 | 里程碑 | 主题 | 核心交付 | 进入下一阶段的条件 |
 | --- | --- | --- | --- |
 | M0 | 契约与测试基线 | 数据契约、错误模型、样例文档、接口冻结 | 契约可序列化且测试通过 |
-| M1 | 分层解析 | MD/TXT/PDF/DOCX 解析路由，统一 `ParsedDocument` | 简单文档走轻量路径，复杂文档可回退 Docling |
+| M1 | 分层解析 | MD/TXT/PDF/DOCX 解析路由，RapidOCR 轻量 OCR，统一 `ParsedDocument` | 常见文档走轻量路径，扫描件可 OCR，复杂版式显式告警 |
 | M2 | 层级切片与打标 | 章节树、递归切片、表格保护、上下文前缀、领域标签 | 切片结果稳定、可复现并符合 Token 约束 |
 | M3 | 幂等与增量 Diff | 文档/切片指纹、与生效版本比对、增量计划 | 重跑零重复 Embedding、零无效写入 |
 | M4 | 批量向量化 | 批处理、并发限制、重试、死信队列、向量契约校验 | 限流/失败可恢复，坏响应不进入数据库 |
@@ -23,7 +23,7 @@
 
 ```text
 ingest(source)
-  -> Parser（Markdown/Plaintext / PyMuPDF / Docling 回退）
+  -> Parser（Markdown/Plaintext / PyMuPDF / RapidOCR）
   -> ParsedDocument（Markdown 正文 + 章节树 + 页码/来源元数据）
   -> ChunkDraft（Section 树 + 语义切片 + 上下文前缀 + 标签）
   -> DeltaPlanner（doc_hash / chunk_hash 与生效版本比对）
@@ -50,17 +50,18 @@ ingest(source)
 
 ## M1：读文件与分层解析
 
-**目标**：低成本处理简单文档，只把复杂排版交给重型解析器，所有结果归一化为同一结构。
+**目标**：低成本处理常见文档，扫描件按需启用轻量 OCR，复杂版式显式告警并统一归一化输出。
 
 - `.md / .txt`：直接读取，统一 UTF-8 与换行；Markdown 提取 YAML Frontmatter 元数据。
-- `.pdf`：PyMuPDF 抽样前 3 页，结合文本密度、图片占比、表格/跨页表格迹象做轻量探针：
+- `.pdf`：PyMuPDF 顺序向后抽样最多 12 页并收集 3 个内容页，结合文本密度、图片占比、表格/跨页表格迹象做轻量探针：
   - 文本密度高且无复杂表格：PyMuPDF 规则提取。
-  - 文本密度低（扫描件）、复杂表格或探针不确定：Docling 深度解析，按需启用 OCR。
-- `.docx`：先用轻量方式检查段落、表格和嵌入对象；结构和样式简单时直接提取，复杂版式交给 Docling。PyMuPDF 不用于解析 DOCX。
-- Docling/OCR 作为可选依赖懒加载，不能阻塞 `rag-pipeline` 基本安装和离线单元测试；探针路径和回退原因写入 `parser_info` 与告警。
+  - 文本密度低或扫描件：RapidOCR + onnxruntime 轻量 OCR，按需加载可选依赖。
+  - 复杂表格或探针不确定：仍走 PyMuPDF 原生提取，并记录版式告警。
+- `.docx`：先用轻量方式检查段落、表格和嵌入对象；统一使用 python-docx 提取，复杂版式记录告警。PyMuPDF 不用于解析 DOCX。
+- OCR 作为可选依赖懒加载，不能阻塞 `rag-pipeline` 基本安装和离线单元测试；探针路径、OCR 回退原因与复杂版式告警写入 `parser_info` 和 `warnings`。
 - 解析结果必须保留来源、页码和结构信息；不支持的扩展名、损坏文件或解析失败显式报错，禁止静默降级造成内容丢失。
 
-**验收标准**：路由测试验证“简单 PDF 不触发 Docling”“扫描件/复杂表格触发 Docling”“DOCX 不误走 PDF 解析”；各解析器输出同一 `ParsedDocument` 契约；支持用 fake/mock 验证错误分支；真实 Docling 验证为可选 smoke test。
+**验收标准**：路由测试验证“简单 PDF 不触发 OCR”“扫描件走 RapidOCR”“复杂表格走原生并告警”“DOCX 不误走 PDF 解析”；各解析器输出同一 `ParsedDocument` 契约；支持用 fake/mock 验证错误分支；真实 OCR 验证为可选 smoke test。
 
 ## M2：层级切片与上下文增强
 
@@ -146,5 +147,5 @@ uv run rag-pipeline eval --dataset eval/golden.jsonl
 - **待决 1：数据库契约归属**。`docs/sections/chunks` 以及 `tsvector`、版本指针需要与在线 Go 服务共同评审，先确认谁是迁移和查询 SQL 的唯一事实来源。
 - **待决 2：Token 与表格上限**。“整表不拆”与 Embedding 模型上下文上限可能冲突，需要确定超长表格是报错、按行分块还是单独摘要。
 - **待决 3：版本粒度**。首版默认单文档原子切换；是否需要全局 `kb_version` 批次发布，应在多文档一致性需求明确后再定。
-- **主要风险**：Docling/OCR 的安装体积与模型下载时间；扫描件解析质量波动；大文档内存和事务时长；并发重试造成的 API 成本；Python 写入与 Go 读取的 SQL 漂移。
+- **主要风险**：扫描件 OCR 质量波动；复杂表格与合并单元格的版式还原不完整；大文档内存和事务时长；并发重试造成的 API 成本；Python 写入与 Go 读取的 SQL 漂移。
 - **暂不在范围**：在线问答生成、Web UI、权限/多租户模型、分布式任务队列、非 PostgreSQL 存储和模型训练；先把解析—切片—增量向量化—事务入库—离线评测闭环做稳。

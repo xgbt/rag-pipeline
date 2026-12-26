@@ -1,6 +1,6 @@
-"""Ingestion pipeline placeholder.
+"""摄取流水线占位实现。
 
-The orchestration flow will be implemented after the contracts are agreed on.
+编排流程将在契约确定后接入。
 """
 
 from __future__ import annotations

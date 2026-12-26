@@ -1,3 +1,3 @@
-"""Offline RAG ingestion and evaluation pipeline."""
+"""离线 RAG 摄取与评测流水线。"""
 
 __version__ = "0.1.0"

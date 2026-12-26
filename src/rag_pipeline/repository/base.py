@@ -1,4 +1,4 @@
-"""Persistence boundary; the PostgreSQL implementation is intentionally deferred."""
+"""持久化边界；PostgreSQL 实现按路线图延后。"""
 
 from __future__ import annotations
 
@@ -10,12 +10,12 @@ from rag_pipeline.schema import ActiveVersion, VersionPublication
 @runtime_checkable
 class Repository(Protocol):
     def get_active_version(self, source_uri: str) -> ActiveVersion | None:
-        """Return the active version for a logical document, if one exists."""
+        """若存在生效版本，返回该逻辑文档的生效版本。"""
         ...
 
     def publish_version(self, publication: VersionPublication) -> None:
-        """Atomically persist a document version and switch the active pointer.
+        """原子持久化文档版本并切换生效指针。
 
-        Implementations must roll back every write if any part of the publication fails.
+        发布过程中任一步失败时，实现必须回滚全部写入。
         """
         ...

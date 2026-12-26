@@ -1,4 +1,4 @@
-"""External service contracts."""
+"""外部服务边界契约。"""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Protocol
 
 
 class EmbeddingClient(Protocol):
-    """Transport boundary; batching and vector validation belong to the pipeline."""
+    """传输边界；批处理与向量校验由流水线负责。"""
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]: ...
 

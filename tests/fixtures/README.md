@@ -1,23 +1,22 @@
-# Parser fixtures
+# 解析测试夹具
 
-This directory contains small, non-sensitive inputs used by the offline parser tests.
+本目录只放体积小、可公开提交的文本夹具；二进制夹具由 `tests/fixture_builders.py`
+在测试时确定性生成，不提交大文件。
 
-## Committed text fixtures
+## 已提交的文本夹具
 
-- `frontmatter.md`: Markdown with YAML Frontmatter and nested headings.
-- `plain.txt`: UTF-8 plain text with blank paragraphs.
+- `frontmatter.md`：带 YAML Frontmatter 与多级标题的 Markdown。
+- `plain.txt`：包含空行的 UTF-8 纯文本。
 
-## Generated or local binary fixtures
+## 生成的二进制夹具
 
-Binary parser fixtures are intentionally not committed. M1 tests should cover these categories with
-small generated files or lightweight test doubles:
+- 简单文本型 PDF（文本密度充足，走 PyMuPDF 原生解析）
+- 前两页空白、正文从第三页开始的 PDF（验证空白页向后采样）
+- 整页图片、无文本层的扫描型 PDF（验证 RapidOCR 轻量 OCR 路由）
+- 含大表格且跨页延续的 PDF（验证复杂表格原生解析与告警）
+- 简单 DOCX（标题、段落、普通表格，走 python-docx）
+- 含合并单元格的复杂 DOCX（验证原生解析与版式告警）
+- 正文内嵌图片的 DOCX（验证正文图形检测）
 
-- text-based PDF with simple layout;
-- scanned PDF that requires OCR;
-- PDF containing a table that spans pages;
-- simple DOCX with paragraphs and a table;
-- complex DOCX that requires the optional Docling path.
-
-Tests must not depend on a file inside iCloud Drive or any other machine-local path. A local PDF can
-be used for manual smoke validation, while automated tests receive a committed small fixture or a
-deterministic generator.
+测试不依赖 iCloud Drive 或任何机器本地绝对路径。仓库外的
+`~/Projects/rag_sources/` 仅用于人工 smoke 验证，不作为默认单测输入。

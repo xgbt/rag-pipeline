@@ -1,4 +1,4 @@
-"""Strategy interfaces shared by parsing, chunking, and metadata extraction."""
+"""解析、切片与元数据提取共享的策略接口。"""
 
 from __future__ import annotations
 

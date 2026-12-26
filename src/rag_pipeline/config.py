@@ -1,4 +1,4 @@
-"""Minimal application settings."""
+"""最小应用配置。"""
 
 from __future__ import annotations
 

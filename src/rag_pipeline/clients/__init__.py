@@ -1,4 +1,4 @@
-"""External service clients."""
+"""外部服务客户端契约。"""
 
 from rag_pipeline.clients.base import EmbeddingClient, RerankClient
 
