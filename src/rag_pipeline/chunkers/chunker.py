@@ -163,7 +163,7 @@ def _pack_units(
     separator_tokens = counter.count("\n\n")
     index = 0
     while index < len(units):
-        parts = [overlap] if overlap else []
+        parts: list[str] = [overlap] if overlap else []
         tokens = counter.count(overlap)
         start_index = index
         while index < len(units):
