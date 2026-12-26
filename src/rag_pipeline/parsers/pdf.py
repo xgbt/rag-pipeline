@@ -109,9 +109,12 @@ def _measure_tables(
     page_area: float,
 ) -> tuple[tuple[_TableMetrics, ...], bool]:
     try:
+        # find_tables 在部分路径下可能返回 None（1.28 类型标注未体现），统一按无表格处理。
         finder = page.find_tables()
     except Exception:
         return (), True
+    if finder is None:
+        return (), False
 
     tables: list[_TableMetrics] = []
     for table in finder.tables:
@@ -282,7 +285,9 @@ def _parse_native_pdf(doc: Doc, probe: PDFProbeResult) -> ParsedDocument:
         for page_index in range(probe.page_count):
             page = document[page_index]
             # 与探针统计保持同一读取顺序；sort=True 在部分页面上会漏掉文本。
-            page_text = _normalize_pdf_page_text(page.get_text("text") or "")
+            # get_text("text") 实际返回 str，但 pymupdf 的标注为联合类型。
+            raw_text = cast(str, page.get_text("text") or "")
+            page_text = _normalize_pdf_page_text(raw_text)
             if not page_text:
                 continue
             if not first_page_text:
