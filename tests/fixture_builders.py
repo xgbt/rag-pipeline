@@ -113,6 +113,122 @@ def make_complex_table_pdf() -> bytes:
     return pdf_bytes
 
 
+def _draw_labelled_table(
+    page: pymupdf.Page,
+    *,
+    top: float,
+    cells: list[list[str]],
+    x0: float = 60.0,
+    x1: float = 400.0,
+    row_height: float = 28.0,
+) -> None:
+    """按给定行列文本绘制带边框表格，用于验证表格结构还原。"""
+    cols = max(len(row) for row in cells)
+    width = (x1 - x0) / cols
+    for row_index, row in enumerate(cells):
+        for col_index, text in enumerate(row):
+            rect = pymupdf.Rect(
+                x0 + col_index * width,
+                top + row_index * row_height,
+                x0 + (col_index + 1) * width,
+                top + (row_index + 1) * row_height,
+            )
+            page.draw_rect(rect, color=(0, 0, 0), width=0.8)
+            page.insert_text((rect.x0 + 4, rect.y0 + 16), text, fontsize=10)
+
+
+def make_table_pdf() -> bytes:
+    """生成含一张小表格与前后正文的文本型 PDF。"""
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_text((50, 60), "Table fixture guide", fontsize=16)
+    page.insert_textbox(
+        pymupdf.Rect(50, 90, 545, 190),
+        "The weekly plan below lists the main lifts together with their set counts.\n"
+        "Follow the progression rules before adding any weight to the bar.\n"
+        "Record every session so that the trend stays visible over time.\n"
+        "Keep the tempo controlled and stop the set once form starts to break.\n"
+        "Ask a coach to review the plan whenever the numbers stall for weeks.",
+        fontsize=11,
+    )
+    _draw_labelled_table(
+        page,
+        top=210,
+        cells=[["Exercise", "Sets"], ["Squat", "3"], ["Plank", "2"]],
+    )
+    page.insert_textbox(
+        pymupdf.Rect(50, 320, 545, 360),
+        "Rest two minutes between sets and keep the technique stable.",
+        fontsize=11,
+    )
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
+def make_merged_cell_table_pdf() -> bytes:
+    """生成表头横向合并、末列纵向合并的表格 PDF。"""
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_text((50, 60), "Merged cell fixture", fontsize=16)
+    page.insert_textbox(
+        pymupdf.Rect(50, 90, 545, 180),
+        "The table below keeps a merged header cell and a merged value column.\n"
+        "Readers should still see every label after structural restoration.\n"
+        "The paragraph proves that surrounding text is not swallowed by tables.\n"
+        "Every cell label must survive the approximate merged cell rendering.",
+        fontsize=11,
+    )
+
+    x0, x1, top, rows, cols, row_height = 60.0, 420.0, 200.0, 3, 3, 30.0
+    width = (x1 - x0) / cols
+    # 横线：第 2、3 行之间在第三列留缺口，形成纵向合并单元格。
+    for row_index in range(rows + 1):
+        y = top + row_index * row_height
+        if row_index == 2:
+            page.draw_line((x0, y), (x0 + 2 * width, y), width=0.8)
+            page.draw_line((x0 + 3 * width, y), (x1, y), width=0.8)
+        else:
+            page.draw_line((x0, y), (x1, y), width=0.8)
+    # 竖线：表头第 1、2 列之间留缺口，形成横向合并单元格。
+    for col_index in range(cols + 1):
+        x = x0 + col_index * width
+        if col_index == 1:
+            page.draw_line((x, top + row_height), (x, top + rows * row_height), width=0.8)
+        else:
+            page.draw_line((x, top), (x, top + rows * row_height), width=0.8)
+
+    def write(rect: pymupdf.Rect, text: str) -> None:
+        target = pymupdf.Rect(rect.x0 + 4, rect.y0 + 4, rect.x1 - 4, rect.y1)
+        page.insert_textbox(target, text, fontsize=9)
+
+    write(pymupdf.Rect(x0, top, x0 + 2 * width, top + row_height), "MERGED HEADER")
+    write(pymupdf.Rect(x0 + 2 * width, top, x1, top + row_height), "Note")
+    write(pymupdf.Rect(x0, top + row_height, x0 + width, top + 2 * row_height), "ItemA")
+    write(
+        pymupdf.Rect(x0 + width, top + row_height, x0 + 2 * width, top + 2 * row_height),
+        "10",
+    )
+    write(
+        pymupdf.Rect(x0 + 2 * width, top + row_height, x1, top + 3 * row_height),
+        "SPAN ROWS",
+    )
+    write(pymupdf.Rect(x0, top + 2 * row_height, x0 + width, top + 3 * row_height), "ItemB")
+    write(
+        pymupdf.Rect(x0 + width, top + 2 * row_height, x0 + 2 * width, top + 3 * row_height),
+        "20",
+    )
+
+    page.insert_textbox(
+        pymupdf.Rect(50, 330, 545, 370),
+        "Closing paragraph after the merged table stays readable.",
+        fontsize=11,
+    )
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
 def make_simple_docx() -> bytes:
     """生成包含标题、段落与普通表格的简单 DOCX。"""
     document = Document()

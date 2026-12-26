@@ -18,6 +18,7 @@ from rag_pipeline.errors import ParseFailedError
 from rag_pipeline.parsers.common import (
     normalize_line_endings,
     package_version,
+    render_markdown_table,
     source_stem,
 )
 from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo, ParseWarning
@@ -149,26 +150,8 @@ def _heading_level(style_name: str) -> int | None:
     return int(match.group(1)) if match is not None else None
 
 
-def _escape_table_cell(text: str) -> str:
-    lines = [line.strip() for line in normalize_line_endings(text).split("\n") if line.strip()]
-    return "<br>".join(line.replace("|", "\\|") for line in lines)
-
-
 def _render_docx_table(table: Table) -> str:
-    rows = [[_escape_table_cell(cell.text) for cell in row.cells] for row in table.rows]
-    if not rows:
-        return ""
-    width = max(len(row) for row in rows)
-    if width == 0:
-        return ""
-    padded = [row + [""] * (width - len(row)) for row in rows]
-
-    def format_row(row: list[str]) -> str:
-        return "| " + " | ".join(row) + " |"
-
-    lines = [format_row(padded[0]), "| " + " | ".join(["---"] * width) + " |"]
-    lines.extend(format_row(row) for row in padded[1:])
-    return "\n".join(lines)
+    return render_markdown_table([[cell.text for cell in row.cells] for row in table.rows])
 
 
 def _docx_core_metadata(document: DocxDocument) -> dict[str, JsonValue]:

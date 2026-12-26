@@ -11,8 +11,10 @@ from tests.fakes import FakeOCRPDFParser
 from tests.fixture_builders import (
     make_blank_cover_pdf,
     make_complex_table_pdf,
+    make_merged_cell_table_pdf,
     make_scanned_pdf,
     make_simple_text_pdf,
+    make_table_pdf,
 )
 
 
@@ -92,7 +94,97 @@ def test_complex_cross_page_table_pdf_uses_native_with_layout_warning() -> None:
     assert parsed.parser_info.route == "native"
     assert parsed.parser_info.fallback_reason is None
     assert parsed.warnings[-1].code == "complex_table"
-    assert "原生提取" in parsed.warnings[-1].message
+    assert "表格结构还原" in parsed.warnings[-1].message
+
+
+def test_native_pdf_restores_table_as_markdown_and_keeps_surrounding_text() -> None:
+    raw_content = make_table_pdf()
+    doc = Doc(source_uri="plan.pdf", media_type="application/pdf", raw_content=raw_content)
+
+    parsed = PDFParser().parse(doc)
+    markdown = parsed.normalized_markdown
+
+    assert parsed.parser_info.route == "native"
+    assert "| Exercise | Sets |" in markdown
+    assert "| --- | --- |" in markdown
+    assert "| Squat | 3 |" in markdown
+    assert "| Plank | 2 |" in markdown
+    # 表格内容不再被摊平成独立文本行，也不会重复出现。
+    assert "Exercise\nSets" not in markdown
+    assert markdown.count("Squat") == 1
+    assert markdown.count("Plank") == 1
+    # 表格前后的正文与标题仍然保留。
+    assert markdown.startswith("Table fixture guide")
+    assert markdown.endswith("Rest two minutes between sets and keep the technique stable.")
+    assert parsed.parser_info.metadata["tables"] == {
+        "count": 1,
+        "merged_cells": 0,
+        "cross_page_stitched": 0,
+    }
+    assert parsed.warnings == []
+    assert [mapping.page_start for mapping in parsed.page_mappings] == [1]
+
+
+def test_native_pdf_stitches_cross_page_table_into_single_markdown_table() -> None:
+    raw_content = make_complex_table_pdf()
+    doc = Doc(source_uri="table.pdf", media_type="application/pdf", raw_content=raw_content)
+
+    parsed = PDFParser().parse(doc)
+    markdown = parsed.normalized_markdown
+    table_lines = [line for line in markdown.splitlines() if line.startswith("|")]
+
+    # 两页表格拼成一张：只保留一条分隔行，续页重复表头只出现一次。
+    separator = "| --- | --- | --- | --- | --- | --- | --- | --- |"
+    assert table_lines.count(separator) == 1
+    assert len(table_lines) == 24
+    assert sum(1 for line in table_lines if line != separator) == 23
+    assert markdown.count("| R1C1 |") == 1
+    assert "| R14C1 |" in markdown
+    assert parsed.parser_info.metadata["tables"]["cross_page_stitched"] == 1
+    assert parsed.parser_info.metadata["tables"]["count"] == 1
+    # 续页没有其他正文，页码区间扩展到起始页。
+    assert [(mapping.page_start, mapping.page_end) for mapping in parsed.page_mappings] == [(1, 2)]
+    assert markdown.startswith("Complex table fixture")
+
+
+def test_native_pdf_approximates_merged_cells_without_losing_labels() -> None:
+    raw_content = make_merged_cell_table_pdf()
+    doc = Doc(source_uri="merged.pdf", media_type="application/pdf", raw_content=raw_content)
+
+    parsed = PDFParser().parse(doc)
+    markdown = parsed.normalized_markdown
+    table_lines = [line for line in markdown.splitlines() if line.startswith("|")]
+
+    assert "| MERGED HEADER |  | Note |" in markdown
+    assert "| ItemA | 10 | SPAN ROWS |" in markdown
+    assert "| ItemB | 20 |  |" in markdown
+    # 合并单元格按锚点单元格近似：内容各出现一次，且表格保持等宽列。
+    assert markdown.count("MERGED HEADER") == 1
+    assert markdown.count("SPAN ROWS") == 1
+    assert all(line.count("|") == 4 for line in table_lines)
+    assert parsed.parser_info.metadata["tables"]["merged_cells"] == 2
+    merged_warnings = [
+        warning for warning in parsed.warnings if warning.code == "pdf_table_merged_cells"
+    ]
+    assert len(merged_warnings) == 1
+    assert merged_warnings[0].metadata["merged_cells"] == 2
+    assert "Closing paragraph after the merged table stays readable." in markdown
+
+
+def test_native_pdf_without_tables_keeps_plain_text_output() -> None:
+    raw_content = make_simple_text_pdf()
+    doc = Doc(source_uri="guide.pdf", media_type="application/pdf", raw_content=raw_content)
+
+    parsed = PDFParser().parse(doc)
+
+    assert "|" not in parsed.normalized_markdown
+    assert parsed.parser_info.metadata["tables"] == {
+        "count": 0,
+        "merged_cells": 0,
+        "cross_page_stitched": 0,
+    }
+    assert parsed.warnings == []
+    assert parsed.title == "Training Guide Page 1"
 
 
 @pytest.mark.parametrize("raw_content", [b"", b"not a pdf document"])

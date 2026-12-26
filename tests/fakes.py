@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+from rag_pipeline.parsers.ocr import _OCRItem
 from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo
 
 
@@ -25,6 +27,54 @@ class FakeOCREngine:
     def __call__(self, image: bytes) -> FakeOCRResult:
         self.calls.append(image)
         return self.result
+
+
+@dataclass(slots=True)
+class FakeTableRecognizer:
+    """返回固定行列文本的表格重建替身，用于验证模型接入路径。"""
+
+    rows: tuple[tuple[str, ...], ...]
+    name: str = "fake_table"
+    calls: list[tuple[bytes, tuple[_OCRItem, ...]]] = field(default_factory=list)
+
+    def __call__(
+        self,
+        image: bytes,
+        items: Sequence[_OCRItem],
+    ) -> tuple[tuple[str, ...], ...]:
+        self.calls.append((image, tuple(items)))
+        return self.rows
+
+
+@dataclass(slots=True)
+class FailingTableRecognizer:
+    """模拟表格模型不可用的重建替身，用于验证几何退化路径。"""
+
+    name: str = "failing_table"
+
+    def __call__(
+        self,
+        image: bytes,
+        items: Sequence[_OCRItem],
+    ) -> tuple[tuple[str, ...], ...] | None:
+        raise RuntimeError("表格模型不可用")
+
+
+@dataclass(slots=True)
+class FakeTableEngine:
+    """返回固定 HTML 的 RapidTable 引擎替身。"""
+
+    html: str
+    calls: list[bytes] = field(default_factory=list)
+
+    def __call__(
+        self,
+        image: bytes,
+        *,
+        ocr_results: Sequence[object] | None = None,
+    ) -> object:
+        self.calls.append(image)
+        return type("FakeTableOutput", (), {"pred_htmls": [self.html]})()
 
 
 @dataclass(slots=True)

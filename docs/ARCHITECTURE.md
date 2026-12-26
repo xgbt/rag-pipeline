@@ -1,6 +1,6 @@
 # RAG Pipeline 架构
 
-> 状态：随开发持续演进。当前已完成 M0 契约基线与 M1 分层解析（含 RapidOCR 轻量 OCR）；M2–M6 尚未实现。
+> 状态：随开发持续演进。当前已完成 M0 契约基线与 M1 分层解析（含 RapidOCR 轻量 OCR 与 PDF 表格结构还原）；M2–M6 尚未实现。
 > 本文档是仓库内的架构事实来源，每次新增模块、契约或里程碑进展时同步更新。
 
 ## 1. 系统目标与边界
@@ -21,12 +21,12 @@ src/rag_pipeline/
 ├── config.py            # RAG_ 前缀设置
 ├── cli.py               # Typer 命令入口（ingest 单文件解析，eval 占位）
 ├── parsers/             # M1：读取文件、探针路由与分层解析
-│   ├── common.py        # 文本规范化、来源解析、分页组装与 OCR 回退包装
+│   ├── common.py        # 文本规范化、来源解析、分页组装、表格渲染与 OCR 回退包装
 │   ├── loading.py       # 本地文件 -> Doc
 │   ├── markdown.py      # Markdown（含 Frontmatter）/纯文本原生解析
-│   ├── pdf.py           # PDF 轻量探针 + PyMuPDF 原生解析
+│   ├── pdf.py           # PDF 轻量探针 + PyMuPDF 原生解析（含表格还原）
 │   ├── pdf_support.py   # PDF 打开、元数据与标题共享辅助
-│   ├── ocr.py           # RapidOCR 扫描 PDF 轻量解析
+│   ├── ocr.py           # RapidOCR 扫描 PDF 轻量解析（含表格重建）
 │   ├── docx.py          # DOCX 轻量探针 + python-docx 原生解析
 │   └── routing.py       # 扩展名/媒体类型路由入口 FileParser
 ├── strategies/          # Parser/Chunker/MetadataExtractor Protocol
@@ -100,12 +100,26 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 - 路由规则：
   - 未找到内容页或文本密度低于 `MIN_TEXT_DENSITY=6.0` → RapidOCR（扫描件/文本层不足）。
   - 检测到复杂表格（行数 ≥12、列数 ≥6、面积占比 ≥35%，或相邻页边缘延续的跨页表格）
-    或表格探测失败 → 仍走 PyMuPDF 原生提取，并记录 `complex_table` 或
-    `table_probe_failed` 版式告警。
+    或表格探测失败 → 仍走 PyMuPDF 原生提取；表格结构会被还原为 Markdown 管道表
+    （见下），并记录 `complex_table` 或 `table_probe_failed` 版式提示，措辞说明
+    “已还原但为近似”。
   - 否则走 PyMuPDF 原生提取。
-- 探针结果写入 `parser_info.metadata["probe"]`；走 RapidOCR 时会写入
-  `parser_info.fallback_reason` 并追加 `parser_fallback` 告警，最终
-  `parser_info.route` 为实际使用的 `ocr`。
+- 原生表格还原：
+  - 对每页调用 `page.find_tables()`，逐格提取行列文本后交给与 DOCX 共享的
+    `render_markdown_table` 统一渲染；因此三端表格格式一致
+    （首行为表头、`| --- |` 分隔、单元格内换行转 `<br>`、`|` 转义）。
+  - 表格覆盖的文本行按块级 bbox 重叠比例（`TABLE_TEXT_OVERLAP_RATIO=0.5`）从纯文本
+    中移除，表格本身按其 bbox 顶部位置插回页面顺序；未被成功还原的表格区域保留原文本，
+    不做静默删除。
+  - 相邻页“页尾延续 + 页首延续 + 列数一致”的表格会拼成一张表：续页重复表头只保留一份，
+    续页无其它内容时把起始页的 `PageMapping.page_end` 扩展到续页，保持页码可追溯。
+  - 合并单元格：逐格提取中覆盖位置为 `None`，内容保留在锚点单元格、被合并的列留空，
+    并记录 `pdf_table_merged_cells` 告警说明近似方式。
+  - 单行或单列的“表格”多为版面误判，不参与结构还原。
+- 探针结果写入 `parser_info.metadata["probe"]`，表格统计写入
+  `parser_info.metadata["tables"]`（`count`、`merged_cells`、`cross_page_stitched`）；
+  走 RapidOCR 时会写入 `parser_info.fallback_reason` 并追加 `parser_fallback` 告警，
+  最终 `parser_info.route` 为实际使用的 `ocr`。
 - 原生解析按页拼接规范化文本，为每个非空页生成 `PageMapping`（`[markdown_start,
   markdown_end)` 半开区间），并保留 PDF 元数据与 `page_count`。
 
@@ -128,6 +142,18 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 - OCR 结果按视觉行从上到下、同行从左到右排序，并根据行间空白恢复段落；
   每页生成 `PageMapping`，保留 `ocr_empty_page` 告警，最终输出仍为
   `ParsedDocument`，与原生路径共享同一契约。
+- 扫描件表格重建分两步：几何定位 + 结构还原。
+  - 定位：连续且列布局稳定的多列文本行（≥`OCR_TABLE_MIN_ROWS=3` 行、≥2 列，且每列被
+    至少两行复用）才视为表格候选，避免把单列正文或偶发并排文本误判为表格。
+  - 结构：优先调用 `RapidTableRecognizer`（可选 extra `ocr-table`，首次命中候选表格
+    才导入 `rapid_table` 并加载模型）；模型返回的 HTML 用标准库 `html.parser`
+    转成行列文本。
+  - 退化：模型缺失、推理异常或结果不可解析时，用 `GeometryTableRecognizer` 按文本框
+    左边界聚类列、按行聚类行重建管道表，并记录 `ocr_table_geometry_fallback` 告警；
+    若连几何重建也无法产出表格，原始文本行原样保留，不静默删内容。
+  - 表格与正文共用 `render_markdown_table`，因此与 DOCX/PDF 原生路径输出格式一致；
+    表格行不计入 `line_count`，表格数量与重建方式写入
+    `parser_info.metadata["table_count"]` 与 `["table_recognizer"]`。
 
 ## 5. 契约与输出约定
 
@@ -142,9 +168,13 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 
 - 离线单测不依赖外网、OCR 模型或真实数据库；PDF/DOCX 夹具由
   `tests/fixture_builders.py` 确定性生成，覆盖简单 PDF、空白封面、扫描 PDF、跨页复杂
-  表格 PDF、简单 DOCX、合并单元格 DOCX、内嵌图片 DOCX。
+  表格 PDF、普通表格 PDF、合并单元格表格 PDF、简单 DOCX、合并单元格 DOCX、内嵌图片 DOCX。
+- PDF 表格还原测试断言表格内容本身（单元格文本、行列数、分隔行数量、页码区间），
+  而不只断言告警存在。
 - OCR 路径通过注入 `engine_factory`、`FakeOCREngine` 与 `FakeOCRPDFParser` 验证排序、
-  空页告警、页码映射和缺失依赖；真实 OCR 仅作为可选 smoke test。
+  空页告警、页码映射和缺失依赖；表格重建通过 `FakeTableRecognizer`（模型路径）、
+  `FailingTableRecognizer`（退化路径）、`FakeTableEngine`（HTML 解析）与
+  `GeometryTableRecognizer`（几何重建）覆盖，真实 OCR/RapidTable 仅作为可选 smoke test。
 - 本地真实资料位于仓库外 `rag_sources/`，用 `probe_pdf`/`probe_docx` 和
   `FileParser` 做人工 smoke，不将其路径写入默认测试。
 - 质量门：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`、

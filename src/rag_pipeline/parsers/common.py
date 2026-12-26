@@ -53,31 +53,66 @@ def package_version(distribution_name: str) -> str | None:
         return None
 
 
-def assemble_page_markdown(
-    pages: Sequence[tuple[int, str]],
+def escape_table_cell(text: str) -> str:
+    """把单元格文本压缩为单行并转义管道符，保证管道表不被破坏。"""
+    lines = [line.strip() for line in normalize_line_endings(text).split("\n") if line.strip()]
+    return "<br>".join(line.replace("|", "\\|") for line in lines)
+
+
+def render_markdown_table(rows: Sequence[Sequence[str]]) -> str:
+    """把行列文本渲染成 Markdown 管道表，首行作为表头。
+
+    DOCX、PDF 原生解析与 OCR 共用同一渲染器，保证下游表格格式一致。
+    """
+    cleaned = [[escape_table_cell(cell) for cell in row] for row in rows]
+    width = max((len(row) for row in cleaned), default=0)
+    if width == 0:
+        return ""
+    padded = [row + [""] * (width - len(row)) for row in cleaned]
+
+    def format_row(row: list[str]) -> str:
+        return f"| {' | '.join(row)} |"
+
+    lines = [format_row(padded[0]), f"| {' | '.join(['---'] * width)} |"]
+    lines.extend(format_row(row) for row in padded[1:])
+    return "\n".join(lines)
+
+
+def assemble_page_ranges(
+    segments: Sequence[tuple[int, int, str]],
 ) -> tuple[str, list[PageMapping]]:
-    """把分页文本拼成 Markdown，并生成逐页字符区间映射。"""
+    """把带页码区间的分段文本拼成 Markdown，并生成字符区间映射。
+
+    跨页表格会把续页内容并入起始页，此时用 ``page_start/page_end`` 区间表达页码归属。
+    """
     parts: list[str] = []
     page_mappings: list[PageMapping] = []
     offset = 0
-    for page_number, page_text in pages:
-        if not page_text:
+    for page_start, page_end, segment_text in segments:
+        if not segment_text:
             continue
         if parts:
             parts.append("\n\n")
             offset += 2
         start = offset
-        parts.append(page_text)
-        offset += len(page_text)
+        parts.append(segment_text)
+        offset += len(segment_text)
         page_mappings.append(
             PageMapping(
                 markdown_start=start,
                 markdown_end=offset,
-                page_start=page_number,
-                page_end=page_number,
+                page_start=page_start,
+                page_end=page_end,
             )
         )
     return "".join(parts), page_mappings
+
+
+def assemble_page_markdown(
+    pages: Sequence[tuple[int, str]],
+) -> tuple[str, list[PageMapping]]:
+    """把分页文本拼成 Markdown，并生成逐页字符区间映射。"""
+    return assemble_page_ranges([(page_number, page_number, text) for page_number, text in pages])
 
 
 def apply_ocr_fallback(

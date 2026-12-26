@@ -22,6 +22,10 @@ ocr = [
   "onnxruntime>=1.20,<2",
   "rapidocr>=3.10,<4",
 ]
+# 扫描件表格结构还原：重依赖，仅在 OCR 路径命中候选表格时懒加载。
+ocr-table = [
+  "rapid-table>=3.0,<4",
+]
 
 [project.scripts]
 rag-pipeline = "rag_pipeline.cli:app"
