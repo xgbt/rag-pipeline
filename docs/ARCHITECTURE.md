@@ -32,7 +32,8 @@ src/rag_pipeline/
 ├── chunkers/            # M2：章节树、层级切片与健身标签
 │   ├── sections.py      # ATX 标题 -> SectionNode 树与页码区间
 │   ├── chunker.py       # 递归下切、块内重叠、表格保护、上下文前缀与指纹
-│   ├── tags.py          # 器械/肌群/伤病禁忌词典标签
+│   ├── tags.py          # 从版本化 JSON 词典提取器械/肌群/伤病/动作/训练类型/人群标签
+│   ├── data/fitness-tags.json # 标签词典（version + categories）
 │   └── tokens.py        # TokenCounter：启发式估算 / 本地 tokenizer
 ├── strategies/          # Parser/Chunker/MetadataExtractor/TokenCounter Protocol
 ├── pipeline/            # 编排层占位（IngestPipeline 依赖各 Protocol，流程尚未实现）
@@ -221,10 +222,14 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 
 ### 5.3 领域标签（`FitnessTagExtractor`）
 
-- 内置词典覆盖 `equipment`（器械）、`muscle_groups`（肌群）、`contraindications`
-  （伤病禁忌），中文按子串、英文按词边界忽略大小写匹配；命中后统一写入
-  `metadata.tags`（含规范标签列表与 `dictionary_version`，当前 `fitness-tags-v1`），
-  与顶层结构字段隔离，全部为 JSON 安全值。
+- 词典外置在 `chunkers/data/fitness-tags.json`（`version` + `categories`），覆盖六类：
+  `equipment`（器械）、`muscle_groups`（肌群）、`contraindications`（伤病禁忌）、
+  `movements`（动作）、`training_types`（训练类型）、`populations`（适用人群）；
+  中文按子串、英文按词边界忽略大小写并兼容复数，包含常见中文简称（如肩痛、膝痛、
+  网球肘）。命中后统一写入 `metadata.tags`（含规范标签列表与 `dictionary_version`，
+  当前 `fitness-tags-v2`），与顶层结构字段隔离，全部为 JSON 安全值。
+  `FitnessTagExtractor` 支持传入自定义词典路径，改词典时同步升级 `version` 以便通过
+  `chunk_hash` 触发重算。
 
 ## 6. 契约与输出约定
 

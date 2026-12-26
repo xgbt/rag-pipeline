@@ -73,7 +73,7 @@ ingest(source)
 - 对超长 Section 按段落/句子边界递归切分，目标 Token 上限可配置（默认 500），同一 Section 内相邻文本切片保留约 15% Overlap（跨 Section 与表格边界不重叠）；Token 计数使用与 Embedding 模型匹配的本地分词器或明确可配置的启发式实现，避免按字符数估算。
 - 识别 Markdown 表格块（含 `|---|` 分隔行）并整表独立成块，禁止从表格中间切开；若整表超过模型上下文限制，按行切分并在每块重复表头，记录 `chunk_table_split` 告警，不能静默截断。
 - 每个切片保留 `raw_content`、`context_prefix` 与 `embedding_text`：`context_prefix` 拼接 `[文档名 > H1 > H2]` 形式的父级路径，避免重复拼接影响原文展示；`metadata` 顶层记录 `chunk_index`、`token_count`、`is_standalone`，支撑在线 small-to-big 父级/相邻窗口展开。
-- 用正则/词典提取器械、肌群、伤病禁忌等标签，收拢写入 JSONB 兼容的 `metadata.tags` 并记录词典版本，便于后续重算。
+- 用正则/词典提取器械、肌群、伤病禁忌、动作、训练类型、适用人群等标签，收拢写入 JSONB 兼容的 `metadata.tags` 并记录词典版本，便于后续重算。
 
 **验收标准**：对标题树、长段落、重叠区、多级标题、无标题文档、表格和标签的 fixture 做快照测试；相同输入产生确定性输出；切片顺序、父子引用和 Token 上限可校验。
 

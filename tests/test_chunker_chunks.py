@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 
 from rag_pipeline.chunkers import (
@@ -12,7 +15,7 @@ from rag_pipeline.chunkers import (
     HierarchicalChunker,
     build_token_counter,
 )
-from rag_pipeline.schema import ParsedDocument, ParserInfo
+from rag_pipeline.schema import ChunkDraft, ParsedDocument, ParserInfo
 from rag_pipeline.strategies import Chunker
 
 
@@ -230,6 +233,73 @@ def test_fitness_tag_extractor_matches_english_on_word_boundary() -> None:
     assert tags["equipment"] == ["哑铃"]
     assert tags["muscle_groups"] == []
     assert tags["contraindications"] == []
+
+
+def test_fitness_tag_extractor_handles_english_plurals_and_chinese_shorthand() -> None:
+    markdown = (
+        "# 训练提示\n\n"
+        "Use dumbbells, barbells and battle ropes for chest and shoulders; "
+        "avoid deep knee pain and wrist issues. "
+        "肩痛、膝痛、网球肘和腰肌劳损人群应降低负重。"
+    )
+    outcome = make_chunker(metadata_extractor=FitnessTagExtractor()).chunk_document(
+        make_doc(markdown, title="指南")
+    )
+    tags = outcome.chunks[0].metadata["tags"]
+
+    assert isinstance(tags, dict)
+    assert tags["equipment"] == ["杠铃", "哑铃", "战绳"]
+    assert tags["muscle_groups"] == ["胸大肌", "三角肌"]
+    assert tags["contraindications"] == ["膝关节", "腰椎", "肩关节", "腕关节", "肘关节"]
+
+
+def test_fitness_tag_extractor_labels_movements_training_types_and_populations() -> None:
+    markdown = (
+        "# 入门计划\n\n"
+        "初学者可以先做箱式深蹲、臀桥和哑铃卧推，每周三次力量训练，"
+        "配合快走等有氧运动；老年人应增加平衡训练，孕产妇需避免仰卧位训练。"
+    )
+    outcome = make_chunker(metadata_extractor=FitnessTagExtractor()).chunk_document(
+        make_doc(markdown, title="指南")
+    )
+    tags = outcome.chunks[0].metadata["tags"]
+
+    assert isinstance(tags, dict)
+    assert tags["movements"] == ["深蹲", "卧推", "臀桥"]
+    assert tags["training_types"] == ["力量训练", "有氧训练", "平衡训练"]
+    assert tags["populations"] == ["老年人", "孕产妇", "初学者"]
+    assert tags["dictionary_version"] == DICTIONARY_VERSION
+
+
+def test_fitness_tag_extractor_loads_external_dictionary(tmp_path: Path) -> None:
+    dictionary = {
+        "version": "custom-v1",
+        "categories": {
+            "equipment": {"测试器械": ["测试杆", "test bar"]},
+            "muscle_groups": {},
+            "contraindications": {},
+        },
+    }
+    path = tmp_path / "tags.json"
+    path.write_text(json.dumps(dictionary, ensure_ascii=False), encoding="utf-8")
+    extractor = FitnessTagExtractor(path)
+    chunk = ChunkDraft(
+        chunk_id="chunk-1",
+        section_id="section-1",
+        raw_content="使用测试杆完成动作。",
+        embedding_text="使用测试杆完成动作。",
+        chunk_hash="a" * 64,
+    )
+
+    assert extractor.dictionary_version == "custom-v1"
+    assert extractor.extract(make_doc(""), chunk) == {
+        "tags": {
+            "equipment": ["测试器械"],
+            "muscle_groups": [],
+            "contraindications": [],
+            "dictionary_version": "custom-v1",
+        }
+    }
 
 
 def test_chunk_config_validates_limits() -> None:

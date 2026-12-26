@@ -1,0 +1,871 @@
+{
+  "version": "fitness-tags-v2",
+  "categories": {
+    "equipment": {
+      "杠铃": [
+        "杠铃",
+        "杠铃杆",
+        "barbell"
+      ],
+      "哑铃": [
+        "哑铃",
+        "dumbbell"
+      ],
+      "壶铃": [
+        "壶铃",
+        "kettlebell"
+      ],
+      "固定器械": [
+        "固定器械",
+        "器械训练",
+        "组合器械",
+        "selectorized machine"
+      ],
+      "史密斯机": [
+        "史密斯机",
+        "史密斯架",
+        "smith machine"
+      ],
+      "龙门架": [
+        "龙门架",
+        "拉力器",
+        "绳索",
+        "cable machine",
+        "cable crossover"
+      ],
+      "弹力带": [
+        "弹力带",
+        "弹力绳",
+        "阻力带",
+        "阻力绳",
+        "resistance band",
+        "resistance tube"
+      ],
+      "战绳": [
+        "战绳",
+        "battle rope"
+      ],
+      "跑步机": [
+        "跑步机",
+        "treadmill"
+      ],
+      "动感单车": [
+        "动感单车",
+        "健身车",
+        "功率车",
+        "固定单车",
+        "spinning bike",
+        "exercise bike",
+        "stationary bike"
+      ],
+      "划船机": [
+        "划船机",
+        "rowing machine",
+        "rower"
+      ],
+      "椭圆机": [
+        "椭圆机",
+        "elliptical",
+        "elliptical trainer"
+      ],
+      "登山机": [
+        "登山机",
+        "爬楼机",
+        "stair climber"
+      ],
+      "引体向上杆": [
+        "引体向上杆",
+        "单杠",
+        "引体杆",
+        "pull-up bar",
+        "pull up bar",
+        "pullup bar",
+        "chin-up bar"
+      ],
+      "瑜伽垫": [
+        "瑜伽垫",
+        "健身垫",
+        "训练垫",
+        "yoga mat",
+        "exercise mat"
+      ],
+      "泡沫轴": [
+        "泡沫轴",
+        "筋膜球",
+        "foam roller",
+        "massage ball"
+      ],
+      "筋膜枪": [
+        "筋膜枪",
+        "按摩枪",
+        "massage gun",
+        "fascia gun"
+      ],
+      "深蹲架": [
+        "深蹲架",
+        "力量架",
+        "深蹲笼",
+        "squat rack",
+        "power rack",
+        "squat cage"
+      ],
+      "卧推凳": [
+        "卧推凳",
+        "哑铃凳",
+        "训练凳",
+        "健身凳",
+        "weight bench",
+        "dumbbell bench"
+      ],
+      "踏板": [
+        "踏板",
+        "台阶",
+        "台阶器",
+        "有氧踏板",
+        "step platform",
+        "step bench"
+      ],
+      "药球": [
+        "药球",
+        "实心球",
+        "medicine ball",
+        "slam ball"
+      ],
+      "瑞士球": [
+        "瑞士球",
+        "健身球",
+        "瑜伽球",
+        "stability ball",
+        "swiss ball",
+        "exercise ball"
+      ],
+      "平衡垫": [
+        "平衡垫",
+        "平衡盘",
+        "波速球",
+        "平衡球",
+        "balance pad",
+        "bosu"
+      ],
+      "悬吊带": [
+        "悬吊带",
+        "悬吊训练",
+        "trx",
+        "suspension trainer"
+      ],
+      "护具": [
+        "护具",
+        "护膝",
+        "护腕",
+        "护肘",
+        "护腰",
+        "举重腰带",
+        "助力带",
+        "绑膝",
+        "knee sleeve",
+        "knee wrap",
+        "wrist wrap",
+        "lifting belt",
+        "lifting straps"
+      ]
+    },
+    "muscle_groups": {
+      "胸大肌": [
+        "胸大肌",
+        "胸肌",
+        "胸部",
+        "上胸",
+        "胸小肌",
+        "chest",
+        "pectorals",
+        "pecs"
+      ],
+      "背阔肌": [
+        "背阔肌",
+        "背部",
+        "背肌",
+        "上背",
+        "中背",
+        "latissimus",
+        "lats",
+        "upper back"
+      ],
+      "三角肌": [
+        "三角肌",
+        "肩部",
+        "肩膀",
+        "肩肌",
+        "三角肌前束",
+        "三角肌中束",
+        "三角肌后束",
+        "deltoid",
+        "shoulder"
+      ],
+      "肱二头肌": [
+        "肱二头肌",
+        "二头肌",
+        "二头",
+        "biceps",
+        "bicep"
+      ],
+      "肱三头肌": [
+        "肱三头肌",
+        "三头肌",
+        "三头",
+        "triceps",
+        "tricep"
+      ],
+      "腹部": [
+        "腹部",
+        "腹肌",
+        "腹直肌",
+        "腹横肌",
+        "腹斜肌",
+        "核心肌群",
+        "核心力量",
+        "core",
+        "abs",
+        "abdominals"
+      ],
+      "臀大肌": [
+        "臀大肌",
+        "臀部",
+        "臀肌",
+        "glutes",
+        "glute",
+        "gluteus maximus"
+      ],
+      "臀中肌": [
+        "臀中肌",
+        "gluteus medius",
+        "glute med"
+      ],
+      "臀小肌": [
+        "臀小肌",
+        "gluteus minimus"
+      ],
+      "股四头肌": [
+        "股四头肌",
+        "大腿前侧",
+        "股直肌",
+        "quadriceps",
+        "quads",
+        "quad"
+      ],
+      "腘绳肌": [
+        "腘绳肌",
+        "大腿后侧",
+        "hamstrings",
+        "hamstring"
+      ],
+      "小腿": [
+        "小腿",
+        "小腿肚",
+        "腓肠肌",
+        "比目鱼肌",
+        "calves",
+        "calf",
+        "gastrocnemius",
+        "soleus"
+      ],
+      "斜方肌": [
+        "斜方肌",
+        "上斜方肌",
+        "中下斜方肌",
+        "trapezius",
+        "traps",
+        "trap"
+      ],
+      "竖脊肌": [
+        "竖脊肌",
+        "下背部",
+        "下背肌群",
+        "erector spinae"
+      ],
+      "前臂": [
+        "前臂",
+        "前臂肌群",
+        "forearm",
+        "forearms"
+      ],
+      "髂腰肌": [
+        "髂腰肌",
+        "髋屈肌",
+        "屈髋肌",
+        "iliopsoas",
+        "hip flexor"
+      ],
+      "内收肌": [
+        "内收肌",
+        "大腿内侧",
+        "髋内收肌",
+        "adductors",
+        "adductor"
+      ],
+      "菱形肌": [
+        "菱形肌",
+        "rhomboids",
+        "rhomboid"
+      ],
+      "胫骨前肌": [
+        "胫骨前肌",
+        "小腿前侧",
+        "tibialis anterior",
+        "shin"
+      ],
+      "盆底肌": [
+        "盆底肌",
+        "盆底肌群",
+        "pelvic floor"
+      ]
+    },
+    "contraindications": {
+      "膝关节": [
+        "膝关节",
+        "膝盖",
+        "膝痛",
+        "膝伤",
+        "膝关节炎",
+        "半月板",
+        "髌骨",
+        "髌股",
+        "髌腱",
+        "knee",
+        "meniscus",
+        "patellar",
+        "patellofemoral"
+      ],
+      "腰椎": [
+        "腰椎",
+        "腰部",
+        "腰痛",
+        "下背痛",
+        "腰背痛",
+        "腰肌劳损",
+        "腰突",
+        "腰椎间盘突出",
+        "腰椎间盘",
+        "lower back",
+        "low back",
+        "lower back pain",
+        "backache"
+      ],
+      "肩关节": [
+        "肩关节",
+        "肩袖",
+        "肩痛",
+        "肩伤",
+        "肩周炎",
+        "冻结肩",
+        "五十肩",
+        "rotator cuff",
+        "shoulder pain",
+        "frozen shoulder",
+        "shoulder impingement"
+      ],
+      "腕关节": [
+        "腕关节",
+        "手腕",
+        "腕痛",
+        "腕伤",
+        "腕管",
+        "腕管综合征",
+        "wrist",
+        "carpal tunnel"
+      ],
+      "肘关节": [
+        "肘关节",
+        "手肘",
+        "肘痛",
+        "肘伤",
+        "网球肘",
+        "高尔夫球肘",
+        "elbow",
+        "tennis elbow",
+        "golfer's elbow"
+      ],
+      "踝关节": [
+        "踝关节",
+        "脚踝",
+        "踝痛",
+        "踝伤",
+        "跟腱",
+        "跟腱炎",
+        "足底筋膜炎",
+        "足底筋膜",
+        "ankle",
+        "achilles",
+        "plantar fasciitis"
+      ],
+      "颈椎": [
+        "颈椎",
+        "颈部",
+        "颈痛",
+        "颈伤",
+        "颈椎病",
+        "落枕",
+        "neck"
+      ],
+      "高血压": [
+        "高血压",
+        "血压高",
+        "血压偏高",
+        "高血压病",
+        "hypertension",
+        "high blood pressure"
+      ],
+      "心血管疾病": [
+        "心血管",
+        "心血管疾病",
+        "心脏病",
+        "心脏",
+        "冠心病",
+        "心梗",
+        "心肌梗死",
+        "心衰",
+        "heart disease",
+        "cardiovascular",
+        "cardiac"
+      ],
+      "孕期": [
+        "孕期",
+        "孕妇",
+        "妊娠",
+        "怀孕",
+        "pregnancy",
+        "pregnant",
+        "prenatal"
+      ],
+      "产后": [
+        "产后",
+        "产后恢复",
+        "哺乳期",
+        "postpartum",
+        "postnatal"
+      ],
+      "骨质疏松": [
+        "骨质疏松",
+        "骨质疏松症",
+        "骨密度低",
+        "骨量减少",
+        "osteoporosis",
+        "low bone density",
+        "osteopenia"
+      ],
+      "韧带损伤": [
+        "韧带损伤",
+        "韧带",
+        "韧带拉伤",
+        "前交叉韧带",
+        "十字韧带",
+        "踝扭伤",
+        "ligament",
+        "sprain"
+      ],
+      "关节炎": [
+        "关节炎",
+        "骨关节炎",
+        "类风湿",
+        "风湿性关节炎",
+        "arthritis",
+        "osteoarthritis",
+        "rheumatoid"
+      ],
+      "坐骨神经痛": [
+        "坐骨神经",
+        "坐骨神经痛",
+        "sciatica"
+      ],
+      "痛风": [
+        "痛风",
+        "高尿酸",
+        "gout"
+      ],
+      "糖尿病": [
+        "糖尿病",
+        "血糖高",
+        "血糖偏高",
+        "diabetes",
+        "diabetic"
+      ],
+      "哮喘": [
+        "哮喘",
+        "支气管哮喘",
+        "asthma"
+      ],
+      "骨折与术后": [
+        "骨折",
+        "术后",
+        "术后恢复期",
+        "手术后",
+        "fracture",
+        "post-surgery",
+        "post-surgical"
+      ]
+    },
+    "movements": {
+      "深蹲": [
+        "深蹲",
+        "杠铃深蹲",
+        "徒手深蹲",
+        "箱式深蹲",
+        "前蹲",
+        "后蹲",
+        "高脚杯深蹲",
+        "squat",
+        "back squat",
+        "front squat",
+        "goblet squat"
+      ],
+      "硬拉": [
+        "硬拉",
+        "传统硬拉",
+        "罗马尼亚硬拉",
+        "相扑硬拉",
+        "直腿硬拉",
+        "deadlift",
+        "romanian deadlift",
+        "rdl"
+      ],
+      "卧推": [
+        "卧推",
+        "平板卧推",
+        "上斜卧推",
+        "下斜卧推",
+        "杠铃卧推",
+        "哑铃卧推",
+        "器械推胸",
+        "推胸",
+        "bench press",
+        "chest press"
+      ],
+      "推举": [
+        "推举",
+        "肩推",
+        "站姿推举",
+        "过顶推举",
+        "哑铃推举",
+        "杠铃推举",
+        "overhead press",
+        "shoulder press",
+        "military press"
+      ],
+      "划船": [
+        "划船",
+        "杠铃划船",
+        "哑铃划船",
+        "坐姿划船",
+        "俯身划船",
+        "单臂哑铃划船",
+        "barbell row",
+        "dumbbell row",
+        "seated row"
+      ],
+      "引体向上": [
+        "引体向上",
+        "引体",
+        "正手引体",
+        "反手引体",
+        "pull-up",
+        "pull up",
+        "pullup",
+        "chin-up",
+        "chin up"
+      ],
+      "俯卧撑": [
+        "俯卧撑",
+        "跪姿俯卧撑",
+        "上斜俯卧撑",
+        "push-up",
+        "push up",
+        "pushup"
+      ],
+      "臂屈伸": [
+        "臂屈伸",
+        "双杠臂屈伸",
+        "凳上臂屈伸",
+        "triceps dip",
+        "dip"
+      ],
+      "箭步蹲": [
+        "箭步蹲",
+        "弓步蹲",
+        "弓步",
+        "行走弓步",
+        "lunge",
+        "walking lunge"
+      ],
+      "分腿蹲": [
+        "分腿蹲",
+        "保加利亚分腿蹲",
+        "split squat",
+        "bulgarian split squat"
+      ],
+      "臀桥": [
+        "臀桥",
+        "单腿臀桥",
+        "glute bridge"
+      ],
+      "臀推": [
+        "臀推",
+        "杠铃臀推",
+        "hip thrust"
+      ],
+      "腿举": [
+        "腿举",
+        "倒蹬",
+        "leg press"
+      ],
+      "腿屈伸": [
+        "腿屈伸",
+        "坐姿腿屈伸",
+        "leg extension"
+      ],
+      "腿弯举": [
+        "腿弯举",
+        "俯卧腿弯举",
+        "坐姿腿弯举",
+        "leg curl"
+      ],
+      "提踵": [
+        "提踵",
+        "站姿提踵",
+        "坐姿提踵",
+        "calf raise"
+      ],
+      "平板支撑": [
+        "平板支撑",
+        "侧平板支撑",
+        "plank",
+        "side plank"
+      ],
+      "卷腹": [
+        "卷腹",
+        "仰卧起坐",
+        "反向卷腹",
+        "crunch",
+        "sit-up",
+        "sit up"
+      ],
+      "侧平举": [
+        "侧平举",
+        "哑铃侧平举",
+        "lateral raise"
+      ],
+      "前平举": [
+        "前平举",
+        "哑铃前平举",
+        "front raise"
+      ],
+      "飞鸟": [
+        "飞鸟",
+        "哑铃飞鸟",
+        "绳索夹胸",
+        "蝴蝶机夹胸",
+        "chest fly",
+        "pec deck"
+      ],
+      "弯举": [
+        "弯举",
+        "哑铃弯举",
+        "杠铃弯举",
+        "锤式弯举",
+        "集中弯举",
+        "bicep curl",
+        "hammer curl"
+      ],
+      "面拉": [
+        "面拉",
+        "绳索面拉",
+        "face pull"
+      ],
+      "高位下拉": [
+        "高位下拉",
+        "绳索下拉",
+        "lat pulldown"
+      ],
+      "波比跳": [
+        "波比跳",
+        "burpee"
+      ],
+      "鸟狗式": [
+        "鸟狗式",
+        "bird dog"
+      ],
+      "死虫式": [
+        "死虫式",
+        "dead bug"
+      ]
+    },
+    "training_types": {
+      "力量训练": [
+        "力量训练",
+        "抗阻训练",
+        "阻力训练",
+        "无氧训练",
+        "重量训练",
+        "strength training",
+        "resistance training",
+        "weight training"
+      ],
+      "有氧训练": [
+        "有氧训练",
+        "有氧运动",
+        "心肺训练",
+        "有氧耐力",
+        "aerobic",
+        "aerobic exercise",
+        "cardio",
+        "cardiovascular training"
+      ],
+      "高强度间歇训练": [
+        "高强度间歇训练",
+        "高强度间歇",
+        "间歇训练",
+        "hiit",
+        "high-intensity interval training",
+        "interval training"
+      ],
+      "柔韧训练": [
+        "柔韧训练",
+        "柔韧性训练",
+        "柔韧",
+        "拉伸训练",
+        "拉伸",
+        "牵拉",
+        "stretching",
+        "flexibility",
+        "mobility"
+      ],
+      "平衡训练": [
+        "平衡训练",
+        "平衡能力",
+        "稳定性训练",
+        "本体感觉训练",
+        "balance training",
+        "stability training",
+        "proprioception"
+      ],
+      "核心训练": [
+        "核心训练",
+        "核心稳定性",
+        "core training",
+        "core stability"
+      ],
+      "热身": [
+        "热身",
+        "热身运动",
+        "准备活动",
+        "warm-up",
+        "warm up",
+        "warmup"
+      ],
+      "放松恢复": [
+        "放松",
+        "整理活动",
+        "冷身",
+        "恢复训练",
+        "主动恢复",
+        "cool-down",
+        "cooldown",
+        "active recovery"
+      ]
+    },
+    "populations": {
+      "老年人": [
+        "老年人",
+        "老年",
+        "中老年",
+        "老人",
+        "银发",
+        "older adult",
+        "elderly",
+        "senior"
+      ],
+      "儿童青少年": [
+        "儿童",
+        "青少年",
+        "少年",
+        "儿童青少年",
+        "学龄前",
+        "学生",
+        "children",
+        "child",
+        "adolescent",
+        "youth",
+        "teenager"
+      ],
+      "孕产妇": [
+        "孕产妇",
+        "孕妇",
+        "孕期",
+        "产后",
+        "哺乳期",
+        "pregnancy",
+        "pregnant",
+        "postpartum",
+        "prenatal",
+        "postnatal"
+      ],
+      "初学者": [
+        "初学者",
+        "新手",
+        "入门",
+        "零基础",
+        "刚开始训练",
+        "beginner",
+        "novice"
+      ],
+      "进阶者": [
+        "进阶",
+        "中级",
+        "高级",
+        "进阶者",
+        "intermediate",
+        "advanced"
+      ],
+      "慢性病人群": [
+        "慢性病",
+        "慢性病人群",
+        "慢性病患者",
+        "高血压患者",
+        "糖尿病患者",
+        "心血管病患者",
+        "chronic disease",
+        "chronic condition"
+      ],
+      "康复人群": [
+        "康复人群",
+        "康复期",
+        "康复训练",
+        "术后康复",
+        "伤后恢复",
+        "rehabilitation",
+        "rehab",
+        "injury recovery"
+      ],
+      "久坐人群": [
+        "久坐",
+        "久坐人群",
+        "久坐族",
+        "办公族",
+        "上班族",
+        "白领",
+        "sedentary",
+        "desk worker"
+      ],
+      "女性": [
+        "女性",
+        "女性健身",
+        "women",
+        "female"
+      ],
+      "男性": [
+        "男性",
+        "男性健身",
+        "men",
+        "male"
+      ]
+    }
+  }
+}
