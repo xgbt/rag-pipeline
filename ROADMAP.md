@@ -1,11 +1,11 @@
 # RAG Pipeline Roadmap
 
-> 状态：M0、M1 已完成；下一步 M2
+> 状态：M0、M1、M2 已完成；下一步 M3
 > 目标：构建一条可增量运行、可回归评测的离线 RAG 数据处理流水线，并以统一契约向在线 Go 检索服务提供 PostgreSQL 中的切片、向量、全文索引和元数据。
 
 ## 当前基线
 
-仓库目前是可运行的 Python 3.12 骨架：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似）。CLI `ingest` 已支持单文件解析摘要/JSON 输出；架构说明见 `docs/ARCHITECTURE.md`。尚未实现切片、Embedding、数据库写入或评测。
+仓库目前是可运行的 Python 3.12 骨架：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似），DOCX 合并单元格按锚点去重、覆盖位置留空。M2 层级切片已落地：`chunkers/` 构建章节树、章节内递归下切并保留块内 15% 重叠、表格整表保护与超长表格按行拆分（重复表头并告警）、`[文档 > H1 > H2]` 上下文前缀、small-to-big 所需 metadata（`chunk_index`/`token_count`/`is_standalone`）以及器械/肌群/伤病禁忌标签；Token 计数支持启发式估算与本地 tokenizer。CLI `ingest` 支持单文件解析+切片摘要、`--json` 与 `--chunks` 输出；架构说明见 `docs/ARCHITECTURE.md`。尚未实现增量 Diff、Embedding、数据库写入或评测。
 
 ## 路线图总览
 
@@ -23,7 +23,7 @@
 
 ```text
 ingest(source)
-  -> Parser（Markdown/Plaintext / PyMuPDF / RapidOCR）
+  -> Parser（Markdown/Plaintext / PyMuPDF / RapidOCR / python-docx）
   -> ParsedDocument（Markdown 正文 + 章节树 + 页码/来源元数据）
   -> ChunkDraft（Section 树 + 语义切片 + 上下文前缀 + 标签）
   -> DeltaPlanner（doc_hash / chunk_hash 与生效版本比对）
@@ -58,7 +58,7 @@ ingest(source)
   - 文本密度低或扫描件：RapidOCR + onnxruntime 轻量 OCR，按需加载可选依赖。
   - 复杂表格或探针不确定：仍走 PyMuPDF 原生提取，把表格还原为 Markdown 管道表并记录版式提示。
 - PDF 表格结构还原：原生路径用 `find_tables()` 逐格提取还原管道表并替换对应文本行，跨页延续的表拼成一张、重复表头去重；合并单元格内容留在锚点单元格、其余列留空并记 `pdf_table_merged_cells` 告警。OCR 路径先按文本框几何定位候选表格，优先用 RapidTable（可选 extra `ocr-table`，懒加载）还原结构，模型不可用时退化为行列聚类重建并记 `ocr_table_geometry_fallback` 告警；两条路径与 DOCX 共用同一渲染器。
-- `.docx`：先用轻量方式检查段落、表格和嵌入对象；统一使用 python-docx 提取，复杂版式记录告警。PyMuPDF 不用于解析 DOCX。
+- `.docx`：先用轻量方式检查段落、表格和嵌入对象；统一使用 python-docx 提取，复杂版式记录告警；合并单元格按锚点保留内容、覆盖位置留空，避免重复表头。PyMuPDF 不用于解析 DOCX。
 - OCR 作为可选依赖懒加载，不能阻塞 `rag-pipeline` 基本安装和离线单元测试；探针路径、OCR 回退原因与复杂版式告警写入 `parser_info` 和 `warnings`。
 - 解析结果必须保留来源、页码和结构信息；不支持的扩展名、损坏文件或解析失败显式报错，禁止静默降级造成内容丢失。
 
@@ -70,10 +70,10 @@ ingest(source)
 
 - **原生 PDF 保留表格结构**（M2 前置项，M1 已完成）：PyMuPDF 原生路径已用 `page.find_tables()` 输出 Markdown pipe 表格（含表头/分隔行），并同步调整逐页文本归一化与 `page_mappings` 字符区间，M2 的表格保护可直接识别原生 PDF 中的表格；跨页表拼接、合并单元格近似与 OCR 表格重建见上文 M1。
 - 按 H1/H2/H3 标题构建章节树并生成 `sections`；处理无标题、跳级标题和深层标题。
-- 对超长 Section 按段落/句子边界递归切分，目标 Token 上限可配置（默认 500），相邻切片保留约 15% Overlap；Token 计数使用与 Embedding 模型匹配的分词器或明确的可配置实现，避免按字符数估算。
-- 识别 Markdown 表格块（含 `|---|` 分隔行）并整表独立成块，禁止从表格中间切开；若整表超过模型上下文限制，记录明确告警并采用约定策略，不能静默截断。
-- 每个切片保留 `raw_content`、`context_prefix` 与 `embedding_text`：`context_prefix` 拼接 `[文档名 > H1 > H2]` 形式的父级路径，避免重复拼接影响原文展示。
-- 用正则/词典提取器械、肌群、伤病禁忌等标签，写入 JSONB 兼容的 `metadata`，并记录词典版本，便于后续重算。
+- 对超长 Section 按段落/句子边界递归切分，目标 Token 上限可配置（默认 500），同一 Section 内相邻文本切片保留约 15% Overlap（跨 Section 与表格边界不重叠）；Token 计数使用与 Embedding 模型匹配的本地分词器或明确可配置的启发式实现，避免按字符数估算。
+- 识别 Markdown 表格块（含 `|---|` 分隔行）并整表独立成块，禁止从表格中间切开；若整表超过模型上下文限制，按行切分并在每块重复表头，记录 `chunk_table_split` 告警，不能静默截断。
+- 每个切片保留 `raw_content`、`context_prefix` 与 `embedding_text`：`context_prefix` 拼接 `[文档名 > H1 > H2]` 形式的父级路径，避免重复拼接影响原文展示；`metadata` 顶层记录 `chunk_index`、`token_count`、`is_standalone`，支撑在线 small-to-big 父级/相邻窗口展开。
+- 用正则/词典提取器械、肌群、伤病禁忌等标签，收拢写入 JSONB 兼容的 `metadata.tags` 并记录词典版本，便于后续重算。
 
 **验收标准**：对标题树、长段落、重叠区、多级标题、无标题文档、表格和标签的 fixture 做快照测试；相同输入产生确定性输出；切片顺序、父子引用和 Token 上限可校验。
 
@@ -147,7 +147,7 @@ uv run rag-pipeline eval --dataset eval/golden.jsonl
 
 - **依赖顺序**：M0 先冻结跨语言契约；M1 → M2 串联；M3 依赖 M2 的切片指纹；M4 可与 M3 并行开发，但接口按 M0/M3 契约；M5 依赖 M4 的向量记录格式；M6 依赖 M5 的混合检索 SQL，可先用 fake repository 搭指标框架。
 - **待决 1：数据库契约归属**。`docs/sections/chunks` 以及 `tsvector`、版本指针需要与在线 Go 服务共同评审，先确认谁是迁移和查询 SQL 的唯一事实来源。
-- **待决 2：Token 与表格上限**。“整表不拆”与 Embedding 模型上下文上限可能冲突，需要确定超长表格是报错、按行分块还是单独摘要。
+- **待决 2：Token 与表格上限**（已定）：默认 500 Token 上限；超长表格按行切分、每块重复表头并记录 `chunk_table_split` 告警，不报错也不静默截断。
 - **待决 3：版本粒度**。首版默认单文档原子切换；是否需要全局 `kb_version` 批次发布，应在多文档一致性需求明确后再定。
 - **主要风险**：扫描件 OCR 质量波动；表格还原仍为近似（PDF 合并单元格按锚点单元格展开、无边框表格依赖模型、OCR 两栏正文可能被误判为表格）；RapidTable 非 `slanet_plus` 模型首次使用需下载权重，离线环境只能走几何退化；大文档内存和事务时长；并发重试造成的 API 成本；Python 写入与 Go 读取的 SQL 漂移。
 - **暂不在范围**：在线问答生成、Web UI、权限/多租户模型、分布式任务队列、非 PostgreSQL 存储和模型训练；先把解析—切片—增量向量化—事务入库—离线评测闭环做稳。

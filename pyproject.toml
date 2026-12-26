@@ -26,6 +26,10 @@ ocr = [
 ocr-table = [
   "rapid-table>=3.0,<4",
 ]
+# 精确 Token 计数：本地 tokenizer.json（如 bge-m3）；未配置时使用启发式估算。
+tokenizer = [
+  "tokenizers>=0.20,<1",
+]
 
 [project.scripts]
 rag-pipeline = "rag_pipeline.cli:app"
@@ -62,7 +66,7 @@ mypy_path = "src"
 packages = ["rag_pipeline"]
 
 [[tool.mypy.overrides]]
-module = ["yaml", "yaml.*"]
+module = ["yaml", "yaml.*", "tokenizers", "tokenizers.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

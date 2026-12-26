@@ -23,7 +23,9 @@ def test_cli_ingest_prints_parse_summary() -> None:
     assert "解析器: markdown (native)" in result.output
     assert "正文长度:" in result.output
     assert "页码映射: 0 段" in result.output
-    assert "M1 仅完成解析" in result.output
+    assert "章节数: 4" in result.output
+    assert "切片数: 2" in result.output
+    assert "M2 已完成章节树与切片" in result.output
 
 
 def test_cli_ingest_json_output_matches_parsed_document() -> None:
@@ -40,6 +42,24 @@ def test_cli_ingest_json_output_matches_parsed_document() -> None:
     assert payload["parser_info"]["name"] == "markdown"
     assert payload["parser_info"]["route"] == "native"
     assert payload["metadata"]["category"] == "strength"
+    assert len(payload["sections"]) == 4
+    assert payload["sections"][1]["title"] == "基础训练"
+
+
+def test_cli_ingest_chunks_output_lists_chunk_drafts() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--chunks"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert len(payload) == 2
+    first = payload[0]
+    assert first["context_prefix"] == "[训练示例 > 基础训练 > 深蹲]"
+    assert first["embedding_text"].startswith("[训练示例 > 基础训练 > 深蹲]\n")
+    assert first["metadata"]["chunk_index"] == 0
+    assert len(first["chunk_hash"]) == 64
 
 
 def test_cli_ingest_pdf_json_output_is_clean(tmp_path: Path) -> None:

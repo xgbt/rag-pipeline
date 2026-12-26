@@ -1,6 +1,6 @@
 # RAG Pipeline 架构
 
-> 状态：随开发持续演进。当前已完成 M0 契约基线与 M1 分层解析（含 RapidOCR 轻量 OCR 与 PDF 表格结构还原）；M2–M6 尚未实现。
+> 状态：随开发持续演进。当前已完成 M0 契约基线、M1 分层解析（含 RapidOCR 轻量 OCR、PDF 表格结构还原与 DOCX 合并单元格去重）与 M2 层级切片与打标；M3–M6 尚未实现。
 > 本文档是仓库内的架构事实来源，每次新增模块、契约或里程碑进展时同步更新。
 
 ## 1. 系统目标与边界
@@ -18,8 +18,8 @@
 src/rag_pipeline/
 ├── schema.py            # 版本化数据契约（唯一事实来源）
 ├── errors.py            # 稳定错误分类与 JSON 安全上下文
-├── config.py            # RAG_ 前缀设置
-├── cli.py               # Typer 命令入口（ingest 单文件解析，eval 占位）
+├── config.py            # RAG_ 前缀设置（数据库、Embedding、切片参数与 tokenizer 路径）
+├── cli.py               # Typer 命令入口（ingest 解析+切片，eval 占位，version）
 ├── parsers/             # M1：读取文件、探针路由与分层解析
 │   ├── common.py        # 文本规范化、来源解析、分页组装、表格渲染与 OCR 回退包装
 │   ├── loading.py       # 本地文件 -> Doc
@@ -29,8 +29,13 @@ src/rag_pipeline/
 │   ├── ocr.py           # RapidOCR 扫描 PDF 轻量解析（含表格重建）
 │   ├── docx.py          # DOCX 轻量探针 + python-docx 原生解析
 │   └── routing.py       # 扩展名/媒体类型路由入口 FileParser
-├── strategies/          # Parser/Chunker/MetadataExtractor Protocol
-├── pipeline/            # 编排层（后续里程碑接入真实流程）
+├── chunkers/            # M2：章节树、层级切片与健身标签
+│   ├── sections.py      # ATX 标题 -> SectionNode 树与页码区间
+│   ├── chunker.py       # 递归下切、块内重叠、表格保护、上下文前缀与指纹
+│   ├── tags.py          # 器械/肌群/伤病禁忌词典标签
+│   └── tokens.py        # TokenCounter：启发式估算 / 本地 tokenizer
+├── strategies/          # Parser/Chunker/MetadataExtractor/TokenCounter Protocol
+├── pipeline/            # 编排层占位（IngestPipeline 依赖各 Protocol，流程尚未实现）
 ├── clients/             # EmbeddingClient/RerankClient Protocol
 └── repository/          # Repository Protocol（PostgreSQL 实现延后）
 
@@ -43,8 +48,9 @@ docs/
 └── ARCHITECTURE.md      # 本文档
 ```
 
-依赖方向：`parsers -> schema/errors/common`；`pipeline -> strategies/clients/repository/schema`；
-`repository` 实现后续只依赖 `schema/biz 契约`，不得反向依赖 CLI 或外部驱动细节。
+依赖方向：`parsers -> schema/errors/strategies`（解析器共享辅助在 `parsers/common.py`）；
+`chunkers -> schema/strategies/errors`；`pipeline -> strategies/clients/repository/schema`；
+`repository` 只依赖 `schema` 契约，不得反向依赖 CLI 或外部驱动细节。
 
 ## 3. 数据流
 
@@ -65,9 +71,15 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
                         ▼
                  ParsedDocument
    normalized_markdown + page_mappings + parser_info + warnings + metadata
+                        │
+                        ▼
+           HierarchicalChunker.chunk_document
+     ┌──────────────────┴──────────────────┐
+     ▼                                     ▼
+ ParsedDocument（填充 sections）      ChunkDraft[]（raw/prefix/embedding/metadata/hash）
 ```
 
-后续里程碑在此之上串联 `Chunker -> DeltaPlanner -> EmbeddingBatcher -> Repository`，
+后续里程碑在此之上串联 `DeltaPlanner -> EmbeddingBatcher -> Repository`，
 并由 `EvalRunner` 复用同一套检索与评测契约。
 
 ## 4. M1 分层解析设计
@@ -78,8 +90,11 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 - 无扩展名时才回退 `media_type`；已知扩展名与 `media_type` 冲突时以扩展名为准。
 - 不支持的扩展名或媒体类型显式抛出 `UnsupportedInputError`，不做静默降级。
 - DOCX 只进入 DOCX 解析分支，禁止误走 PDF 解析。
-- CLI `rag-pipeline ingest <单个文件> [--json]` 直接走 `load_doc -> FileParser`，
-  输出解析摘要或完整 `ParsedDocument` JSON；完整摄取流程与 `eval` 尚未接入。
+- CLI `rag-pipeline ingest <单个文件> [--json] [--chunks]` 走 `load_doc -> FileParser ->
+  HierarchicalChunker.chunk_document`，输出解析/切片摘要、含 `sections` 的完整
+  `ParsedDocument` JSON 或 `ChunkDraft` JSON 列表；PDF 表格探测会屏蔽 PyMuPDF 首次调用写入
+  stdout 的提示，保证 `--json` 的 stdout 只包含 JSON。完整摄取流程与 `eval` 尚未接入；
+  另有 `version` 子命令输出版本号。
 
 ### 4.2 Markdown 与纯文本
 
@@ -102,15 +117,16 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   - 检测到复杂表格（行数 ≥12、列数 ≥6、面积占比 ≥35%，或相邻页边缘延续的跨页表格）
     或表格探测失败 → 仍走 PyMuPDF 原生提取；表格结构会被还原为 Markdown 管道表
     （见下），并记录 `complex_table` 或 `table_probe_failed` 版式提示，措辞说明
-    “已还原但为近似”。
+    “已还原但为近似”。表格探测失败的具体页面还会追加 `pdf_table_probe_failed` 告警。
   - 否则走 PyMuPDF 原生提取。
 - 原生表格还原：
   - 对每页调用 `page.find_tables()`，逐格提取行列文本后交给与 DOCX 共享的
     `render_markdown_table` 统一渲染；因此三端表格格式一致
-    （首行为表头、`| --- |` 分隔、单元格内换行转 `<br>`、`|` 转义）。
-  - 表格覆盖的文本行按块级 bbox 重叠比例（`TABLE_TEXT_OVERLAP_RATIO=0.5`）从纯文本
-    中移除，表格本身按其 bbox 顶部位置插回页面顺序；未被成功还原的表格区域保留原文本，
-    不做静默删除。
+    （首行为表头、`| --- |` 分隔、单元格内换行转 `<br>`、`|` 转义）。调用
+    `find_tables()` 时通过 `_find_tables()` 重定向 stdout，屏蔽 PyMuPDF 首次探测提示。
+  - 表格覆盖的文本行按文本行 bbox 与表格区域的重叠比例
+    （`TABLE_TEXT_OVERLAP_RATIO=0.5`）从纯文本中移除，表格与正文块按 bbox 顶部/左侧
+    位置统一排序；未被成功还原的表格区域保留原文本，不做静默删除。
   - 相邻页“页尾延续 + 页首延续 + 列数一致”的表格会拼成一张表：续页重复表头只保留一份，
     续页无其它内容时把起始页的 `PageMapping.page_end` 扩展到续页，保持页码可追溯。
   - 合并单元格：逐格提取中覆盖位置为 `None`，内容保留在锚点单元格、被合并的列留空，
@@ -122,6 +138,8 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   最终 `parser_info.route` 为实际使用的 `ocr`。
 - 原生解析按页拼接规范化文本，为每个非空页生成 `PageMapping`（`[markdown_start,
   markdown_end)` 半开区间），并保留 PDF 元数据与 `page_count`。
+- PDF 标题优先级：调用方 `Doc.title` > PDF 元数据 `title` > 首个非空文本行（最多 120
+  字符）> 文件名主干；OCR 路径复用同一标题解析规则。
 
 ### 4.4 DOCX 轻量探针（`probe_docx`）
 
@@ -129,8 +147,13 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   合并单元格、多栏版式。
 - 命中任一复杂特征即记录 `complexity_reasons`，仍使用 python-docx 原生提取，并追加
   `docx_layout_approximation` 告警；页眉/页脚中的图片不算正文复杂版式。
-- 简单 DOCX 原生提取保留标题层级（`Heading N`/`标题 N` 转为 `#` 前缀）、段落与
-  Markdown 表格；保留核心属性元数据（作者、主题、关键词、时间等）。
+- 简单 DOCX 原生提取保留标题层级（`Title`/`标题` 转为一级标题，`Heading N`/`标题 N`
+  转为对应 `#` 前缀）、段落与 Markdown 表格；保留核心属性元数据（作者、主题、关键词、
+  时间等）。
+- 合并单元格按底层 `<w:tc>` 去重：锚点单元格保留文本，横向/纵向覆盖位置输出空单元格，
+  避免重复表头文本；仍会因 `merged_cells` 记录版式近似告警。
+- DOCX 标题优先级：调用方 `Doc.title` > 核心属性 `title` > 首个标题 > 首个段落首行
+  （最多 120 字符）> 文件名主干。
 
 ### 4.5 RapidOCR 轻量 OCR
 
@@ -143,59 +166,130 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   每页生成 `PageMapping`，保留 `ocr_empty_page` 告警，最终输出仍为
   `ParsedDocument`，与原生路径共享同一契约。
 - 扫描件表格重建分两步：几何定位 + 结构还原。
-  - 定位：连续且列布局稳定的多列文本行（≥`OCR_TABLE_MIN_ROWS=3` 行、≥2 列，且每列被
-    至少两行复用）才视为表格候选，避免把单列正文或偶发并排文本误判为表格。
+  - 定位：连续且列布局稳定的多列文本行（≥`OCR_TABLE_MIN_ROWS=3` 行、≥2 列且
+    ≤`OCR_TABLE_MAX_COLS=20` 列，行间空隙不超过行高的
+    `OCR_TABLE_ROW_GAP_RATIO=1.5` 倍，且每列被至少两行复用）才视为表格候选，避免把
+    单列正文或偶发并排文本误判为表格。
   - 结构：优先调用 `RapidTableRecognizer`（可选 extra `ocr-table`，首次命中候选表格
     才导入 `rapid_table` 并加载模型）；模型返回的 HTML 用标准库 `html.parser`
-    转成行列文本。
-  - 退化：模型缺失、推理异常或结果不可解析时，用 `GeometryTableRecognizer` 按文本框
-    左边界聚类列、按行聚类行重建管道表，并记录 `ocr_table_geometry_fallback` 告警；
-    若连几何重建也无法产出表格，原始文本行原样保留，不静默删内容。
+    转成行列文本。PNG 解码依赖 `numpy` 与 `cv2`（随 `ocr` extra 安装）。
+  - 退化：模型缺失、推理异常或结果不可解析（不足 3 行）时，用
+    `GeometryTableRecognizer` 按文本框左边界聚类列、按行聚类行重建管道表，并记录
+    `ocr_table_geometry_fallback` 告警；若显式选择几何识别器则不记退化告警。若连几何
+    重建也无法产出表格，原始文本行原样保留，不静默删内容。
   - 表格与正文共用 `render_markdown_table`，因此与 DOCX/PDF 原生路径输出格式一致；
     表格行不计入 `line_count`，表格数量与重建方式写入
-    `parser_info.metadata["table_count"]` 与 `["table_recognizer"]`。
+    `parser_info.metadata["table_count"]` 与 `["table_recognizer"]`（多页混合时为
+    `+` 连接的去重值，无表格时为 `none`）；同时记录 `engine`、`render_scale`、
+    `line_count`、`empty_pages`、`page_count`，经 `PDFParser` 回退时还会补齐 `probe`。
 
-## 5. 契约与输出约定
+## 5. M2 层级切片与打标（`chunkers/`）
 
-- 所有解析器返回同一 `ParsedDocument` 契约；`schema_version` 由 `ContractModel` 固定。
+### 5.1 章节树（`build_sections`）
+
+- 按 ATX 标题（`#`–`######`）构建 `SectionNode` 树，跳过围栏代码块中的伪标题；始终生成
+  level 0 的根节点承载标题前正文，无标题文档只有该根节点。
+- 跳级标题（如 H1 直接到 H3）挂到最近的更浅层级节点，深层标题按实际层级保留；
+  `SectionNode.content` 只存本节点直属正文，不含子章节，标题路径由父链推导。
+- `section_id` 由 `source_uri/父节点/标题/同名兄弟序号` 哈希生成，插入不同标题章节不会
+  改变已有节点 ID；`order` 为文档顺序；页码区间由 `PageMapping` 与节点字符区间求交得到。
+
+### 5.2 切片算法（`HierarchicalChunker`）
+
+- 以 `Section` 为单位切片；`chunk_document` 在 `sections` 为空时先构建章节树，返回
+  `ChunkOutcome(document, chunks)`，并把表格拆分告警追加到 `document.warnings`；
+  `chunk` 满足 `Chunker` Protocol，直接返回切片列表。
+- 超长 Section 按「段落 → 句子 → 按 Token 预算硬切」递归下切；相邻文本块携带上一块尾部
+  作为重叠（默认 `max_tokens=500`、`overlap_ratio=0.15`，仅同一 Section 内连续文本块
+  之间生效，跨 Section 与表格边界不重叠）。`embedding_text`（含前缀）整体不超过
+  `max_tokens`。
+- Markdown 管道表（含 `|---|` 分隔行）整表独立成块且不与相邻文本重叠；整表超过上限时
+  按行切分并在每块重复表头，追加 `chunk_table_split` 告警，不静默截断。
+- `context_prefix` 为 `[文档标题 > H1 > H2]`，相邻重复标题只保留一次；
+  `embedding_text = context_prefix + "\n" + raw_content`，`raw_content` 为不含前缀的正文。
+- `chunk_id = chk-<sha256(source_uri, section_id, raw_content, occurrence)[:16]>`，
+  同内容重复时用 occurrence 消歧，保证内容寻址且与全局顺序无关；
+  `chunk_hash = sha256(embedding_text + "\n" + canonical(metadata))`（M3 再并入
+  `embedding_signature`）。
+- `metadata` 顶层携带 small-to-big 所需的结构字段：`chunk_index`（Section 内序号）、
+  `token_count`（`embedding_text` 的 Token 数）、`is_standalone`（表格块为 true）；
+  拆分表格额外带 `table_split=true`；领域标签由提取器收拢在 `metadata.tags` 下合并。
+- Token 计数通过 `TokenCounter` Protocol 注入：默认 `HeuristicTokenCounter`（CJK 字符
+  1 Token、英文词每 3 字符 1 Token、符号 1 Token，确定性离线估算）；配置
+  `RAG_TOKENIZER_PATH` 指向本地 `tokenizer.json`（如 bge-m3）时改用
+  `TokenizerCounter`（可选 extra `tokenizer`，未安装报 `UnsupportedInputError`）。
+
+### 5.3 领域标签（`FitnessTagExtractor`）
+
+- 内置词典覆盖 `equipment`（器械）、`muscle_groups`（肌群）、`contraindications`
+  （伤病禁忌），中文按子串、英文按词边界忽略大小写匹配；命中后统一写入
+  `metadata.tags`（含规范标签列表与 `dictionary_version`，当前 `fitness-tags-v1`），
+  与顶层结构字段隔离，全部为 JSON 安全值。
+
+## 6. 契约与输出约定
+
+- 所有解析器返回同一 `ParsedDocument` 契约；`ContractModel` 固定 `schema_version`
+  为 `0.1.0`，并采用不可变、严格校验、JSON 安全的模型配置。
+- 当前 `schema.py` 契约包括：`Doc`、`PageMapping`、`ParserInfo`、`ParseWarning`、
+  `SectionNode`、`ParsedDocument`、`ChunkDraft`、`ChunkIdentity`、
+  `DocumentVersionScope`、`DeltaPlan`、`EmbeddingRecord`、`ReadyChunk`、
+  `ActiveVersion`、`VersionPublication`、`GoldenCase`。
+- `Doc.raw_content` 在 Python 中为 `bytes`，JSON 序列化时转为 base64；`ParsedDocument`
+  校验 `SectionNode` ID 唯一、父节点存在且层级无环；`PageMapping` 校验起止区间。
 - 解析层只负责填充 `normalized_markdown`、`page_mappings`、`parser_info`、`warnings`
-  与 `metadata`；`sections` 章节树与更细粒度结构在 M2 统一构建，M1 不伪造空壳节点。
+  与 `metadata`；`sections` 章节树由 M2 `chunkers/` 统一构建，解析器不伪造空壳节点。
 - 解析错误统一使用 `ParseFailedError`（损坏/不可读/格式错误）或
-  `UnsupportedInputError`（不支持格式或缺少可选依赖），不吞掉错误或静默截断内容。
+  `UnsupportedInputError`（不支持格式或缺少可选依赖），不吞掉错误或静默截断内容；
+  契约校验失败使用 `ContractValidationError`，可重试依赖失败使用 `RetryableFailureError`。
+- 当前解析告警码：
+  - PDF 探针：`complex_table`、`table_probe_failed`；OCR 回退包装：`parser_fallback`。
+  - PDF 原生：`pdf_table_probe_failed`、`pdf_table_merged_cells`。
+  - OCR：`ocr_empty_page`、`ocr_table_geometry_fallback`。
+  - DOCX：`docx_layout_approximation`。
+- 切片告警码：`chunk_table_split`（超长表格按行切分并重复表头）。
+- 解析器信息元数据：Markdown 记录 `has_frontmatter`；DOCX 记录 `probe`
+  （`complexity_reasons`、`paragraph_count`、`table_count`）；PDF 原生记录 `probe`
+  与 `tables`（`count`、`merged_cells`、`cross_page_stitched`）；OCR 记录
+  `engine`、`render_scale`、`line_count`、`table_count`、`table_recognizer`、
+  `empty_pages`、`page_count`（经 `PDFParser` 时附带 `probe`）。
 - 所有 `metadata` 必须是 JSON 安全值；禁止把驱动对象、Path 或二进制内容写入契约。
 
-## 6. 测试与真实数据
+## 7. 测试与真实数据
 
 - 离线单测不依赖外网、OCR 模型或真实数据库；PDF/DOCX 夹具由
   `tests/fixture_builders.py` 确定性生成，覆盖简单 PDF、空白封面、扫描 PDF、跨页复杂
   表格 PDF、普通表格 PDF、合并单元格表格 PDF、简单 DOCX、合并单元格 DOCX、内嵌图片 DOCX。
 - PDF 表格还原测试断言表格内容本身（单元格文本、行列数、分隔行数量、页码区间），
-  而不只断言告警存在。
+  而不只断言告警存在；CLI 通过子进程验证 PDF `--json` 输出为纯 JSON（不受 PyMuPDF
+  首次提示污染）。DOCX 合并单元格测试断言锚点保留内容、覆盖位置为空且不重复。
 - OCR 路径通过注入 `engine_factory`、`FakeOCREngine` 与 `FakeOCRPDFParser` 验证排序、
   空页告警、页码映射和缺失依赖；表格重建通过 `FakeTableRecognizer`（模型路径）、
   `FailingTableRecognizer`（退化路径）、`FakeTableEngine`（HTML 解析）与
   `GeometryTableRecognizer`（几何重建）覆盖，真实 OCR/RapidTable 仅作为可选 smoke test。
+- M2 切片测试使用 `CharCounter` 精确控制预算，覆盖章节树（跳级/深层/无标题/代码块/页码
+  映射）、递归下切、块内重叠与跨章节隔离、硬切兜底、表格整表保护与超长表格按行拆分
+  （表头重复与 `chunk_table_split` 告警）、上下文前缀去重、内容寻址 ID 与标签提取。
 - 本地真实资料位于仓库外 `rag_sources/`，用 `probe_pdf`/`probe_docx` 和
   `FileParser` 做人工 smoke，不将其路径写入默认测试。
 - 质量门：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`、
   `uv run mypy`。
 
-## 7. 里程碑演进
+## 8. 里程碑演进
 
 | 里程碑 | 状态 | 主要落点 | 对架构文档的更新点 |
 | --- | --- | --- | --- |
 | M0 契约与测试基线 | 已完成 | `schema.py`、`errors.py`、`strategies/` | 契约模型与错误分类 |
-| M1 分层解析 | 已完成 | `parsers/`（原生 + RapidOCR）、`tests/fixture_builders.py` | 本文档第 4 节 |
-| M2 层级切片与打标 | 待开始 | 新增 chunker/metadata 实现，填充 `sections` | 切片参数、标签词典、Token 统计 |
+| M1 分层解析 | 已完成 | `parsers/`（原生 + RapidOCR + 表格还原）、`tests/fixture_builders.py` | 本文档第 4 节 |
+| M2 层级切片与打标 | 已完成 | `chunkers/`（章节树、递归切片、表格保护、标签、Token 计数） | 本文档第 5 节 |
 | M3 幂等与增量 Diff | 待开始 | `pipeline/` 中 DeltaPlanner 与指纹 | 哈希组成、`--dry-run` 语义 |
 | M4 批量向量化 | 待开始 | `clients/` 真实客户端、批处理与死信 | 重试/并发/契约校验 |
 | M5 事务入库与版本切换 | 待开始 | `repository/` PostgreSQL 实现与迁移 | 表结构、事务边界、索引 |
 | M6 自动化检索评测 | 待开始 | `eval/`、`EvalRunner` | 指标、报告格式、回归门禁 |
 
-## 8. 维护规则
+## 9. 维护规则
 
 1. 新增模块、跨层依赖或公共契约时，同步更新本文档的目录树、数据流与职责说明。
-2. 每次里程碑推进时更新第 7 节状态，并记录新的配置项、错误分支与测试策略。
+2. 每次里程碑推进时更新第 8 节状态，并记录新的配置项、错误分支与测试策略。
 3. 代码注释与 docstring 统一使用中文；标识符、错误码、契约字段名保持英文。
 4. 新增外部依赖需说明必选/可选归属；可选重依赖必须懒加载，不阻塞离线测试。
 5. 不为测试提交大型或受版权限制的原始资料；优先使用确定性生成器或轻量替身。

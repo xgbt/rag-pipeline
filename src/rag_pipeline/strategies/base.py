@@ -23,3 +23,8 @@ class Chunker(Protocol):
 @runtime_checkable
 class MetadataExtractor(Protocol):
     def extract(self, document: ParsedDocument, chunk: ChunkDraft) -> dict[str, JsonValue]: ...
+
+
+@runtime_checkable
+class TokenCounter(Protocol):
+    def count(self, text: str) -> int: ...

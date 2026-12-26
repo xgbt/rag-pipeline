@@ -15,3 +15,6 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql://postgres:postgres@localhost:5432/rag"
     embedding_api_base_url: str = "http://localhost:8080/v1"
+    chunk_max_tokens: int = 500
+    chunk_overlap_ratio: float = 0.15
+    tokenizer_path: str | None = None
