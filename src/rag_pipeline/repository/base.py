@@ -1,4 +1,4 @@
-"""持久化边界；PostgreSQL 实现按路线图延后。"""
+"""持久化边界；PostgreSQL 实现位于 repository.postgres。"""
 
 from __future__ import annotations
 

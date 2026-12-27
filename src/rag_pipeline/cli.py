@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 
@@ -20,13 +20,28 @@ from rag_pipeline.config import Settings
 from rag_pipeline.errors import ContractValidationError, RagPipelineError
 from rag_pipeline.fingerprints import EmbeddingSignature
 from rag_pipeline.parsers import FileParser, load_doc
-from rag_pipeline.pipeline import DeltaPlanner, EmbeddingBatcher, EmbeddingBatchResult
-from rag_pipeline.schema import SCHEMA_VERSION, DeltaPlan
+from rag_pipeline.pipeline import (
+    DeltaPlanner,
+    EmbeddingBatcher,
+    EmbeddingBatchResult,
+    IngestPipeline,
+    is_current_document,
+)
+from rag_pipeline.repository import PostgresRepository
+from rag_pipeline.schema import SCHEMA_VERSION, DeltaPlan, VersionPublication
 
 app = typer.Typer(no_args_is_help=True, help="离线 RAG 流水线命令行骨架。")
 
 
+def _create_repository(settings: Settings) -> PostgresRepository:
+    """创建 PostgreSQL Repository；测试可替换为内存替身。"""
+    return PostgresRepository(settings.database_url)
+
+
 def _run_embedding(settings: Settings, delta_plan: DeltaPlan) -> EmbeddingBatchResult:
+    if not delta_plan.pending_embed:
+        return EmbeddingBatchResult(ready_chunks=(), failures=())
+
     api_key = (
         settings.embedding_api_key.get_secret_value()
         if settings.embedding_api_key is not None
@@ -105,7 +120,63 @@ def _write_delta_plan(delta_plan: DeltaPlan, *, as_json: bool) -> None:
     typer.echo(f"未变化: {len(delta_plan.unchanged)}")
     typer.echo(f"待向量化: {len(delta_plan.pending_embed)}")
     typer.echo(f"待淘汰: {len(delta_plan.obsolete_ids)}")
-    typer.echo("模式: dry-run（只读；PostgreSQL 基线随 M5 接入）")
+    typer.echo("模式: dry-run（只读 PostgreSQL 生效版本，不向量化或写仓库）")
+
+
+def _write_publish_result(
+    settings: Settings,
+    delta_plan: DeltaPlan,
+    result: EmbeddingBatchResult,
+    *,
+    status: Literal["unchanged", "published", "embedding_failed"],
+    publication: VersionPublication | None,
+    current_version_id: str | None,
+    as_json: bool,
+) -> None:
+    version_id = publication.version_id if publication is not None else current_version_id
+    if as_json:
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "source_uri": delta_plan.document.source_uri,
+            "status": status,
+            "model_name": settings.embedding_model_name,
+            "dimension": settings.embedding_dimension,
+            "base_version_id": delta_plan.document.base_version_id,
+            "version_id": version_id,
+            "unchanged": len(delta_plan.unchanged),
+            "embedded": len(result.ready_chunks),
+            "obsolete": len(delta_plan.obsolete_ids),
+            "ready_chunks": [
+                ready_chunk.model_dump(mode="json") for ready_chunk in result.ready_chunks
+            ],
+            "failures": [failure.to_dict() for failure in result.failures],
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    if status == "unchanged":
+        typer.echo(f"来源: {delta_plan.document.source_uri}")
+        typer.echo("状态: 未变化（无需发布）")
+        typer.echo(f"生效版本: {version_id or '无'}")
+        typer.echo(f"未变化: {len(delta_plan.unchanged)}")
+        return
+
+    if status == "embedding_failed":
+        typer.echo(f"来源: {delta_plan.document.source_uri}")
+        typer.echo("状态: Embedding 失败（未发布）")
+        typer.echo(f"当前生效版本: {current_version_id or '无'}")
+        typer.echo(f"待向量化: {len(delta_plan.pending_embed)}")
+        typer.echo(f"失败: {len(result.failures)}")
+        typer.echo(f"死信文件: {settings.embedding_dead_letter_path}")
+        return
+
+    typer.echo(f"来源: {delta_plan.document.source_uri}")
+    typer.echo("状态: 已发布")
+    typer.echo(f"新版本: {version_id}")
+    typer.echo(f"基线版本: {delta_plan.document.base_version_id or '无'}")
+    typer.echo(f"未变化: {len(delta_plan.unchanged)}")
+    typer.echo(f"新向量化: {len(result.ready_chunks)}")
+    typer.echo(f"已淘汰: {len(delta_plan.obsolete_ids)}")
 
 
 @app.command()
@@ -117,7 +188,7 @@ def ingest(
             "--json",
             help=(
                 "输出 ParsedDocument（普通模式）、DeltaPlan（--dry-run）"
-                "或 Embedding 结果（--embed）JSON。"
+                "或 Embedding/发布结果（--embed/--publish）JSON。"
             ),
         ),
     ] = False,
@@ -131,14 +202,25 @@ def ingest(
     ] = False,
     embed: Annotated[
         bool,
-        typer.Option("--embed", help="调用硅基流动 Embedding API 批量向量化待处理切片。"),
+        typer.Option("--embed", help="读取数据库基线并向量化待处理切片，但不写数据库。"),
+    ] = False,
+    publish: Annotated[
+        bool,
+        typer.Option(
+            "--publish",
+            help="读取数据库基线、向量化待处理切片并在 PostgreSQL 中原子发布新版本。",
+        ),
     ] = False,
 ) -> None:
-    """解析单个文档、切片，并按需生成 DeltaPlan 或调用 Embedding API。"""
+    """解析单个文档、切片，并按需读取基线、向量化或发布新版本。"""
     if dry_run and chunks_output:
         raise typer.BadParameter("--chunks 与 --dry-run 不能同时使用")
     if embed and (dry_run or chunks_output):
         raise typer.BadParameter("--embed 不能与 --dry-run 或 --chunks 同时使用")
+    if publish and (dry_run or chunks_output):
+        raise typer.BadParameter("--publish 不能与 --dry-run 或 --chunks 同时使用")
+    if publish and embed:
+        raise typer.BadParameter("--publish 已包含向量化，不能与 --embed 同时使用")
 
     try:
         settings = Settings()
@@ -161,23 +243,64 @@ def ingest(
         ).chunk_document(parsed)
         chunking_signature = chunk_config.fingerprint(token_counter_signature(token_counter))
 
-        if embed:
-            delta_plan = DeltaPlanner(
-                chunking_signature=chunking_signature,
-                embedding_signature=embedding_signature,
-            ).plan(outcome.document, outcome.chunks)
-            result = _run_embedding(settings, delta_plan)
-            _write_embedding_result(settings, delta_plan, result, as_json=json_output)
-            if not result.complete:
-                raise typer.Exit(code=1)
-            return
+        if dry_run or embed or publish:
+            repository = _create_repository(settings)
+            pipeline = IngestPipeline(
+                repository=repository,
+                planner=DeltaPlanner(
+                    chunking_signature=chunking_signature,
+                    embedding_signature=embedding_signature,
+                ),
+            )
+            active_version, delta_plan = pipeline.plan(outcome.document, outcome.chunks)
 
-        if dry_run:
-            delta_plan = DeltaPlanner(
-                chunking_signature=chunking_signature,
-                embedding_signature=embedding_signature,
-            ).plan(outcome.document, outcome.chunks)
-            _write_delta_plan(delta_plan, as_json=json_output)
+            if dry_run:
+                _write_delta_plan(delta_plan, as_json=json_output)
+                return
+
+            if embed:
+                result = _run_embedding(settings, delta_plan)
+                _write_embedding_result(settings, delta_plan, result, as_json=json_output)
+                if not result.complete:
+                    raise typer.Exit(code=1)
+                return
+
+            current_version_id = active_version.version_id if active_version is not None else None
+            if is_current_document(active_version, delta_plan):
+                _write_publish_result(
+                    settings,
+                    delta_plan,
+                    EmbeddingBatchResult(ready_chunks=(), failures=()),
+                    status="unchanged",
+                    publication=None,
+                    current_version_id=current_version_id,
+                    as_json=json_output,
+                )
+                return
+
+            result = _run_embedding(settings, delta_plan)
+            if not result.complete:
+                _write_publish_result(
+                    settings,
+                    delta_plan,
+                    result,
+                    status="embedding_failed",
+                    publication=None,
+                    current_version_id=current_version_id,
+                    as_json=json_output,
+                )
+                raise typer.Exit(code=1)
+
+            publication = pipeline.publish(outcome.document, delta_plan, result)
+            _write_publish_result(
+                settings,
+                delta_plan,
+                result,
+                status="published",
+                publication=publication,
+                current_version_id=None,
+                as_json=json_output,
+            )
             return
     except RagPipelineError as exc:
         typer.echo(json.dumps(exc.to_dict(), ensure_ascii=False), err=True)
@@ -205,8 +328,8 @@ def ingest(
     typer.echo(f"切片数: {len(outcome.chunks)}")
     typer.echo(f"告警: {len(parsed.warnings)} 条")
     typer.echo(
-        "说明: 解析与切片已完成；可用 --dry-run 查看计划或 --embed 调用 Embedding，"
-        "数据库入库尚未接入。"
+        "说明: 解析与切片已完成；可用 --dry-run 查看增量计划、--embed 仅向量化，"
+        "或 --publish 向量化并原子发布到 PostgreSQL。"
     )
 
 

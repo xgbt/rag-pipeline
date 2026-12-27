@@ -8,8 +8,10 @@ from rag_pipeline.errors import (
     ContractValidationError,
     ErrorCode,
     ParseFailedError,
+    RepositoryError,
     RetryableFailureError,
     UnsupportedInputError,
+    VersionConflictError,
 )
 
 
@@ -24,13 +26,17 @@ from rag_pipeline.errors import (
         (ParseFailedError("damaged pdf"), ErrorCode.PARSE_FAILED, False),
         (ContractValidationError("bad vector"), ErrorCode.VALIDATION_FAILED, False),
         (RetryableFailureError("rate limited"), ErrorCode.RETRYABLE_FAILURE, True),
+        (RepositoryError("database unavailable"), ErrorCode.REPOSITORY_FAILURE, False),
+        (VersionConflictError("stale base version"), ErrorCode.VERSION_CONFLICT, False),
     ],
 )
 def test_error_categories_serialize_for_logs(
     error: UnsupportedInputError
     | ParseFailedError
     | ContractValidationError
-    | RetryableFailureError,
+    | RetryableFailureError
+    | RepositoryError
+    | VersionConflictError,
     code: ErrorCode,
     retryable: bool,
 ) -> None:
@@ -43,11 +49,23 @@ def test_error_categories_serialize_for_logs(
 
 @pytest.mark.parametrize(
     "error_type",
-    [UnsupportedInputError, ParseFailedError, ContractValidationError, RetryableFailureError],
+    [
+        UnsupportedInputError,
+        ParseFailedError,
+        ContractValidationError,
+        RetryableFailureError,
+        RepositoryError,
+        VersionConflictError,
+    ],
 )
 def test_errors_reject_blank_messages(
     error_type: type[
-        UnsupportedInputError | ParseFailedError | ContractValidationError | RetryableFailureError
+        UnsupportedInputError
+        | ParseFailedError
+        | ContractValidationError
+        | RetryableFailureError
+        | RepositoryError
+        | VersionConflictError
     ],
 ) -> None:
     with pytest.raises(ValueError, match="must not be empty"):

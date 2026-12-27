@@ -1,4 +1,4 @@
-"""CLI `ingest --embed` 的 Mock Transport 端到端测试。"""
+"""CLI `ingest --embed/--publish` 的 Mock Transport 端到端测试。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from typer.testing import CliRunner
 
 from rag_pipeline.cli import app
 from rag_pipeline.clients.http import HttpResponse
+from tests.fakes import InMemoryRepository
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -84,10 +85,20 @@ def install_fake_transport(
     )
 
 
+def install_repository(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: InMemoryRepository | None = None,
+) -> InMemoryRepository:
+    repo = repository or InMemoryRepository()
+    monkeypatch.setattr("rag_pipeline.cli._create_repository", lambda settings: repo)
+    return repo
+
+
 def test_cli_embed_calls_siliconflow_compatible_endpoint(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    install_repository(monkeypatch)
     transport = FakeEmbeddingTransport()
     install_fake_transport(monkeypatch, transport)
     dead_letter = tmp_path / "dead_letter.jsonl"
@@ -124,6 +135,7 @@ def test_cli_embed_json_outputs_ready_chunks(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    install_repository(monkeypatch)
     transport = FakeEmbeddingTransport()
     install_fake_transport(monkeypatch, transport)
     dead_letter = tmp_path / "dead_letter.jsonl"
@@ -145,6 +157,7 @@ def test_cli_embed_json_outputs_ready_chunks(
 
 
 def test_cli_embed_requires_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_repository(monkeypatch)
     monkeypatch.delenv("SILICONFLOW_API_KEY", raising=False)
     monkeypatch.delenv("RAG_EMBEDDING_API_KEY", raising=False)
 
@@ -167,6 +180,7 @@ def test_cli_embed_failure_writes_dead_letters_and_exits_nonzero(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    install_repository(monkeypatch)
     transport = FakeEmbeddingTransport(status_code=401)
     install_fake_transport(monkeypatch, transport)
     dead_letter = tmp_path / "dead_letter.jsonl"
@@ -194,3 +208,106 @@ def test_cli_embed_rejects_conflicting_output_modes() -> None:
         )
         assert result.exit_code == 2
         assert "--embed 不能与 --dry-run 或 --chunks 同时使用" in result.output
+
+
+def test_cli_publish_embeds_and_publishes_then_noops_on_repeat(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = install_repository(monkeypatch)
+    transport = FakeEmbeddingTransport()
+    install_fake_transport(monkeypatch, transport)
+    dead_letter = tmp_path / "dead_letter.jsonl"
+    env = embedding_env("http://fake.local/v1", dead_letter)
+
+    first = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--publish"],
+        env=env,
+    )
+
+    assert first.exit_code == 0
+    assert "状态: 已发布" in first.output
+    assert "基线版本: 无" in first.output
+    assert "未变化: 0" in first.output
+    assert "新向量化: 2" in first.output
+    assert len(repository.publications) == 1
+    publication = repository.publications[0]
+    assert publication.base_version_id is None
+    assert len(publication.ready_chunks) == 2
+    assert publication.unchanged_ids == []
+    assert publication.obsolete_ids == []
+    version_id = publication.version_id
+    assert version_id.startswith("ver-")
+    assert len(transport.calls) == 1
+
+    repeated = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--publish"],
+        env=env,
+    )
+
+    assert repeated.exit_code == 0
+    assert "状态: 未变化（无需发布）" in repeated.output
+    assert f"生效版本: {version_id}" in repeated.output
+    assert len(repository.publications) == 1
+    assert len(transport.calls) == 1
+
+
+def test_cli_publish_failure_does_not_publish(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = install_repository(monkeypatch)
+    transport = FakeEmbeddingTransport(status_code=401)
+    install_fake_transport(monkeypatch, transport)
+    dead_letter = tmp_path / "dead_letter.jsonl"
+
+    result = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--publish"],
+        env=embedding_env("http://fake.local/v1", dead_letter),
+    )
+
+    assert result.exit_code == 1
+    assert "状态: Embedding 失败（未发布）" in result.output
+    assert "失败: 2" in result.output
+    assert repository.publications == []
+    assert dead_letter.exists()
+
+
+def test_cli_publish_json_outputs_publication_summary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_repository(monkeypatch)
+    install_fake_transport(monkeypatch, FakeEmbeddingTransport())
+
+    result = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--publish", "--json"],
+        env=embedding_env("http://fake.local/v1", tmp_path / "dead_letter.jsonl"),
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["status"] == "published"
+    assert payload["version_id"].startswith("ver-")
+    assert payload["base_version_id"] is None
+    assert payload["embedded"] == 2
+    assert len(payload["ready_chunks"]) == 2
+    assert payload["failures"] == []
+
+
+def test_cli_publish_rejects_conflicting_modes() -> None:
+    for options, message in (
+        (["--publish", "--dry-run"], "--publish 不能与 --dry-run 或 --chunks 同时使用"),
+        (["--publish", "--chunks"], "--publish 不能与 --dry-run 或 --chunks 同时使用"),
+        (["--publish", "--embed"], "--publish 已包含向量化，不能与 --embed 同时使用"),
+    ):
+        result = CliRunner().invoke(
+            app,
+            ["ingest", str(FIXTURES / "frontmatter.md"), *options],
+        )
+        assert result.exit_code == 2
+        assert message in result.output

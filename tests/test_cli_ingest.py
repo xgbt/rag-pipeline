@@ -7,12 +7,24 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from rag_pipeline.cli import app
+from rag_pipeline.schema import ActiveVersion, ChunkIdentity
+from tests.fakes import InMemoryRepository
 from tests.fixture_builders import make_table_pdf
 
 FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def install_repository(
+    monkeypatch: pytest.MonkeyPatch,
+    repository: InMemoryRepository | None = None,
+) -> InMemoryRepository:
+    repo = repository or InMemoryRepository()
+    monkeypatch.setattr("rag_pipeline.cli._create_repository", lambda settings: repo)
+    return repo
 
 
 def test_cli_ingest_prints_parse_summary() -> None:
@@ -25,7 +37,7 @@ def test_cli_ingest_prints_parse_summary() -> None:
     assert "页码映射: 0 段" in result.output
     assert "章节数: 4" in result.output
     assert "切片数: 2" in result.output
-    assert "可用 --dry-run 查看计划" in result.output
+    assert "可用 --dry-run 查看增量计划" in result.output
 
 
 def test_cli_ingest_json_output_matches_parsed_document() -> None:
@@ -46,7 +58,10 @@ def test_cli_ingest_json_output_matches_parsed_document() -> None:
     assert payload["sections"][1]["title"] == "基础训练"
 
 
-def test_cli_ingest_dry_run_prints_initial_delta_plan() -> None:
+def test_cli_ingest_dry_run_prints_initial_delta_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_repository(monkeypatch)
     result = CliRunner().invoke(
         app,
         ["ingest", str(FIXTURES / "frontmatter.md"), "--dry-run"],
@@ -58,10 +73,13 @@ def test_cli_ingest_dry_run_prints_initial_delta_plan() -> None:
     assert "未变化: 0" in result.output
     assert "待向量化: 2" in result.output
     assert "待淘汰: 0" in result.output
-    assert "PostgreSQL 基线随 M5 接入" in result.output
+    assert "只读 PostgreSQL 生效版本" in result.output
 
 
-def test_cli_ingest_dry_run_json_outputs_delta_plan() -> None:
+def test_cli_ingest_dry_run_json_outputs_delta_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_repository(monkeypatch)
     result = CliRunner().invoke(
         app,
         ["ingest", str(FIXTURES / "frontmatter.md"), "--dry-run", "--json"],
@@ -77,6 +95,39 @@ def test_cli_ingest_dry_run_json_outputs_delta_plan() -> None:
     assert payload["unchanged"] == []
     assert len(payload["pending_embed"]) == 2
     assert payload["obsolete_ids"] == []
+
+
+def test_cli_ingest_dry_run_uses_active_database_version(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = install_repository(monkeypatch)
+    initial = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--dry-run", "--json"],
+    )
+    payload = json.loads(initial.output)
+    source_uri = payload["document"]["source_uri"]
+    repository.active_versions[source_uri] = ActiveVersion(
+        source_uri=source_uri,
+        version_id="version-1",
+        doc_hash=payload["document"]["doc_hash"],
+        chunks=[
+            ChunkIdentity(chunk_id=chunk["chunk_id"], chunk_hash=chunk["chunk_hash"])
+            for chunk in payload["pending_embed"]
+        ],
+    )
+
+    repeated = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--dry-run", "--json"],
+    )
+
+    assert repeated.exit_code == 0
+    repeated_payload = json.loads(repeated.output)
+    assert repeated_payload["document"]["base_version_id"] == "version-1"
+    assert len(repeated_payload["unchanged"]) == 2
+    assert repeated_payload["pending_embed"] == []
+    assert repeated_payload["obsolete_ids"] == []
 
 
 def test_cli_ingest_rejects_dry_run_with_chunks_output() -> None:

@@ -11,6 +11,7 @@ from typing import cast
 
 import pytest
 
+from rag_pipeline.clients.base import EmbeddingClient
 from rag_pipeline.clients.errors import EmbeddingClientError
 from rag_pipeline.fingerprints import EmbeddingSignature, compute_chunk_hash
 from rag_pipeline.pipeline import EmbeddingBatcher
@@ -114,7 +115,7 @@ class InvalidVectorClient:
 
 
 def make_batcher(
-    client: object,
+    client: EmbeddingClient,
     *,
     batch_size: int = 2,
     max_concurrency: int = 2,
@@ -125,7 +126,7 @@ def make_batcher(
 ) -> EmbeddingBatcher:
     sleep_calls = sleeps if sleeps is not None else []
     return EmbeddingBatcher(
-        client=client,  # type: ignore[arg-type]
+        client=client,
         model_name=MODEL_NAME,
         dimension=DIMENSION,
         batch_size=batch_size,

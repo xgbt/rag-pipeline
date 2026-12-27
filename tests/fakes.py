@@ -6,7 +6,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from rag_pipeline.parsers.ocr import _OCRItem
-from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo
+from rag_pipeline.schema import (
+    ActiveVersion,
+    ChunkIdentity,
+    Doc,
+    ParsedDocument,
+    ParserInfo,
+    VersionPublication,
+)
 
 
 @dataclass(slots=True)
@@ -93,4 +100,34 @@ class FakeOCRPDFParser:
             page_mappings=[],
             parser_info=ParserInfo(name="rapidocr", version="test", route="ocr"),
             metadata={"ocr_mock": True},
+        )
+
+
+@dataclass(slots=True)
+class InMemoryRepository:
+    """用于 CLI/编排测试的最小有状态 Repository 替身。"""
+
+    active_versions: dict[str, ActiveVersion] = field(default_factory=dict)
+    publications: list[VersionPublication] = field(default_factory=list)
+
+    def get_active_version(self, source_uri: str) -> ActiveVersion | None:
+        return self.active_versions.get(source_uri)
+
+    def publish_version(self, publication: VersionPublication) -> None:
+        self.publications.append(publication)
+        source_uri = publication.document.source_uri
+        base = self.active_versions.get(source_uri)
+        identities = {chunk.chunk_id: chunk for chunk in base.chunks} if base is not None else {}
+        for ready in publication.ready_chunks:
+            identities[ready.draft.chunk_id] = ChunkIdentity(
+                chunk_id=ready.draft.chunk_id,
+                chunk_hash=ready.draft.chunk_hash,
+            )
+        for chunk_id in publication.obsolete_ids:
+            identities.pop(chunk_id, None)
+        self.active_versions[source_uri] = ActiveVersion(
+            source_uri=source_uri,
+            version_id=publication.version_id,
+            doc_hash=publication.doc_hash,
+            chunks=list(identities.values()),
         )

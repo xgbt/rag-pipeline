@@ -1,11 +1,11 @@
 # RAG Pipeline Roadmap
 
-> 状态：M0–M2 已完成；M3 核心已完成（PostgreSQL 基线随 M5）；M4 已完成，下一步 M5
+> 状态：M0–M5 已完成；下一步 M6 离线检索评测
 > 目标：构建一条可增量运行、可回归评测的离线 RAG 数据处理流水线，并以统一契约向在线 Go 检索服务提供 PostgreSQL 中的切片、向量、全文索引和元数据。
 
 ## 当前基线
 
-仓库目前是可运行的 Python 3.12 骨架：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似），DOCX 合并单元格按锚点去重、覆盖位置留空。M2 层级切片已落地：`chunkers/` 构建章节树、章节内递归下切并保留块内 15% 重叠、表格整表保护与超长表格按行拆分（重复表头并告警）、`[文档 > H1 > H2]` 上下文前缀、small-to-big 所需 metadata（`chunk_index`/`token_count`/`is_standalone`）以及器械/肌群/伤病禁忌标签；Token 计数支持启发式估算与本地 tokenizer。M3 指纹与只读增量计划已落地：`fingerprints.py` 统一计算 `doc_hash`/`chunk_hash`，`pipeline/delta.py` 的 `DeltaPlanner` 按当前文档生效版本输出 `unchanged`/`pending_embed`/`obsolete_ids`，CLI `ingest` 支持 `--dry-run`（及 `--json`）查看计划。M4 批量 Embedding 已落地：`clients/siliconflow.py` 对接硅基流动文本 `/v1/embeddings`，`pipeline/embedding.py` 负责批次、并发上限、429/5xx/传输重试、抖动退避、死信和模型/数量/index/维度/有限数值/float32 契约；CLI `ingest --embed` 可真实调用并输出完成/失败摘要或 JSON。默认模型 `BAAI/bge-m3`、1024 维，API Key 从 `SILICONFLOW_API_KEY`（兼容 `RAG_EMBEDDING_API_KEY`）读取。CLI dry-run 当前使用空基线，真实 PostgreSQL 生效版本读取随 M5 接入；尚未实现数据库写入或评测。架构说明见 `docs/ARCHITECTURE.md`。
+仓库目前是可运行的 Python 3.12 流水线：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似），DOCX 合并单元格按锚点去重、覆盖位置留空。M2 层级切片已落地：`chunkers/` 构建章节树、章节内递归下切并保留块内 15% 重叠、表格整表保护与超长表格按行拆分（重复表头并告警）、`[文档 > H1 > H2]` 上下文前缀、small-to-big 所需 metadata（`chunk_index`/`token_count`/`is_standalone`）以及器械/肌群/伤病禁忌标签；Token 计数支持启发式估算与本地 tokenizer。M3 指纹与只读增量计划已落地：`fingerprints.py` 统一计算 `doc_hash`/`chunk_hash`，`pipeline/delta.py` 的 `DeltaPlanner` 按当前文档生效版本输出 `unchanged`/`pending_embed`/`obsolete_ids`，CLI `ingest` 支持 `--dry-run`（及 `--json`）查看计划。M4 批量 Embedding 已落地：`clients/siliconflow.py` 对接硅基流动文本 `/v1/embeddings`，`pipeline/embedding.py` 负责批次、并发上限、429/5xx/传输重试、抖动退避、死信和模型/数量/index/维度/有限数值/float32 契约；CLI `ingest --embed` 可真实调用并输出完成/失败摘要或 JSON。默认模型 `BAAI/bge-m3`、1024 维，API Key 从 `SILICONFLOW_API_KEY`（兼容 `RAG_EMBEDDING_API_KEY`）读取。M5 已完成：`migrations/0001_m5_repository.sql` 定义 `docs/doc_versions/sections/chunks`、pgvector/tsvector 索引，`0002_active_chunks_view.sql` 提供当前生效切片的只读视图；`PostgresRepository`、`IngestPipeline` 与 CLI `--publish` 实现真实基线读取、单事务发布、未变化切片复制、旧版本停用、确定性版本 ID、幂等重放和过期基线拒绝；离线与真实 PostgreSQL/pgvector 集成测试已覆盖回滚、并发、淘汰和读取契约。下一步为 M6 离线检索评测。架构说明见 `docs/ARCHITECTURE.md`。
 
 ## 路线图总览
 
@@ -16,7 +16,7 @@
 | M2 | 层级切片与打标 | 章节树、递归切片、表格保护、上下文前缀、领域标签 | 切片结果稳定、可复现并符合 Token 约束 |
 | M3 | 幂等与增量 Diff | 文档/切片指纹、与生效版本比对、增量计划 | 重跑零重复 Embedding、零无效写入 |
 | M4 | 批量向量化 | 批处理、并发限制、重试、死信队列、向量契约校验 | 限流/失败可恢复，坏响应不进入数据库 |
-| M5 | 事务入库与版本切换 | PostgreSQL/pgvector 表结构、原子 Upsert、版本发布 | 失败整体回滚，在线读取不会看到半成品 |
+| M5 | 事务入库与版本切换 | PostgreSQL/pgvector 表结构、原子 Upsert、版本发布、active_chunks 只读视图 | 失败整体回滚，在线读取不会看到半成品 |
 | M6 | 离线检索评测 | Golden Dataset、混合检索复现、指标报告与 Bad Case | 能够对解析/切片/模型调整做客观回归门禁 |
 
 ## 目标流水线
@@ -91,7 +91,7 @@ ingest(source)
 
 **验收标准**：重复导入不变文档产生零 Embedding 调用和零数据库写入；修改一个段落后只重算受影响切片；删除章节后旧切片进入 `obsolete_ids`；Embedding 失败或任务中断时原生效版本保持完整。
 
-**当前实现**：`fingerprints.py`、`pipeline/delta.py` 与 CLI `--dry-run` 已实现，离线测试通过记录型 Repository 覆盖全量复用、局部变更、删除、Embedding 身份失效、跨文档隔离和零写入。CLI 在 M5 前按空基线展示初始计划；真实数据库基线读取与发布事务随 M5 接入。
+**当前实现**：`fingerprints.py`、`pipeline/delta.py` 与 CLI `--dry-run` 已实现，离线测试通过记录型 Repository 覆盖全量复用、局部变更、删除、Embedding 身份失效、跨文档隔离和零写入。M5 已把 CLI 的 `--dry-run`/`--embed`/`--publish` 接到真实 PostgreSQL 生效版本读取与事务发布，重复导入未变化文档为零 Embedding、零新版本。
 
 ## M4：批量向量化与契约护栏
 
@@ -104,7 +104,7 @@ ingest(source)
 
 **验收标准**：使用 fake HTTP 服务或 mock 传输验证批大小、并发上限、重试时序、死信输出和“部分失败不发布文档”；模型名/维度/NaN 错误用例均能拒绝；不动文档不产生网络请求；真实 API smoke test 可选且不计入默认单测。
 
-**当前实现**：`SiliconFlowEmbeddingClient`、`UrllibHttpTransport`、`EmbeddingBatcher` 与 CLI `--embed` 已实现；离线 Tests 通过 Mock Transport 覆盖请求契约、重试/退避/抖动、并发、死信和失败隔离。已使用用户环境中的 `SILICONFLOW_API_KEY` 对 `BAAI/bge-m3` 做真实 smoke：2 个切片返回 1024 维、零失败。数据库发布门禁在 M5 检查 `EmbeddingBatchResult.complete`。
+**当前实现**：`SiliconFlowEmbeddingClient`、`UrllibHttpTransport`、`EmbeddingBatcher` 与 CLI `--embed` 已实现；离线 Tests 通过 Mock Transport 覆盖请求契约、重试/退避/抖动、并发、死信和失败隔离。已使用用户环境中的 `SILICONFLOW_API_KEY` 对 `BAAI/bge-m3` 做真实 smoke：2 个切片返回 1024 维、零失败。M5 发布链路以 `EmbeddingBatchResult.complete` 作为文档整体发布门禁，任一失败不切换版本。
 
 ## M5：原子事务入库与版本切换
 
@@ -122,6 +122,8 @@ ingest(source)
 - SQL 和写入逻辑必须有唯一约束、外键和并发保护，保证同一文档并发重跑不会产生重复切片或错误版本切换。
 
 **验收标准**：使用临时 PostgreSQL/pgvector 做集成测试；注入数据库异常后验证完整回滚且旧版本仍可查询；重复写入幂等；并发导入结果一致；Go 端读取 SQL 能查到预期向量、内容、标签和最新版本；迁移可在干净库和上一版结构上执行。
+
+**当前实现（已完成）**：`migrations/0001_m5_repository.sql` 定义 `docs`、`doc_versions`、`sections`、`chunks`、外键/唯一约束、`vector(1024)`、生成式 `tsvector` GIN 索引、HNSW 余弦索引与单一生效版本部分唯一索引；`0002_active_chunks_view.sql` 提供只读 `active_chunks` 视图，返回当前生效版本的切片内容、向量、全文索引列、标签 metadata 与 Section 信息。`PostgresRepository`、`IngestPipeline` 与 CLI `--publish` 已接通：按 `source_uri` 获取 advisory lock、锁定 `docs` 行、拒绝过期基线与重复占用 `version_id`、校验基线切片分组完整性、复制 `unchanged_ids`、停用旧版本切片并切换指针；版本 ID 由发布内容确定性生成，同一版本/同一内容重放为幂等 no-op。`--dry-run` 与 `--embed` 读取真实生效版本，`--publish` 在 Embedding 全成功后发布，失败不写库。真实 PostgreSQL 16.16 + pgvector 0.8.7 集成测试覆盖正式迁移、`active_chunks` 检索、并发发布串行化、幂等、淘汰、冲突拒绝、外键失败整体回滚和 CLI 端到端发布；运行方式为 `RAG_TEST_DATABASE_URL=... uv run pytest tests/test_postgres_integration.py`。
 
 ## M6：自动化检索回归评测
 

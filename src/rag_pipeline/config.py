@@ -16,7 +16,10 @@ class Settings(BaseSettings):
     )
 
     database_url: str = "postgresql://postgres:postgres@localhost:5432/rag"
-    embedding_api_base_url: str = "https://api.siliconflow.cn/v1"
+    embedding_api_base_url: str = Field(
+        default="https://api.siliconflow.cn/v1",
+        min_length=1,
+    )
     embedding_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices(
@@ -32,7 +35,7 @@ class Settings(BaseSettings):
     embedding_timeout_seconds: float = Field(default=30.0, gt=0)
     embedding_max_retries: int = Field(default=3, ge=0)
     embedding_retry_base_delay_seconds: float = Field(default=1.0, ge=0)
-    embedding_dead_letter_path: str = "dead_letter.jsonl"
+    embedding_dead_letter_path: str = Field(default="dead_letter.jsonl", min_length=1)
     chunk_max_tokens: int = 500
     chunk_overlap_ratio: float = 0.15
     tokenizer_path: str | None = None

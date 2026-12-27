@@ -66,10 +66,11 @@ def test_urllib_transport_returns_http_error_status_and_body(
         hdrs=Message(),
         fp=io.BytesIO(b"busy"),
     )
-    monkeypatch.setattr(
-        "rag_pipeline.clients.http.urlopen",
-        lambda request, *, timeout: (_ for _ in ()).throw(error),
-    )
+
+    def fail_urlopen(request: Request, *, timeout: float) -> FakeResponse:
+        raise error
+
+    monkeypatch.setattr("rag_pipeline.clients.http.urlopen", fail_urlopen)
 
     response = UrllibHttpTransport().post_json(
         "https://example.test/v1/embeddings",
@@ -85,10 +86,10 @@ def test_urllib_transport_returns_http_error_status_and_body(
 def test_urllib_transport_maps_url_error_to_retryable_failure(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(
-        "rag_pipeline.clients.http.urlopen",
-        lambda request, *, timeout: (_ for _ in ()).throw(URLError("down")),
-    )
+    def fail_urlopen(request: Request, *, timeout: float) -> FakeResponse:
+        raise URLError("down")
+
+    monkeypatch.setattr("rag_pipeline.clients.http.urlopen", fail_urlopen)
 
     with pytest.raises(HttpTransportError, match="HTTP 请求失败"):
         UrllibHttpTransport().post_json(

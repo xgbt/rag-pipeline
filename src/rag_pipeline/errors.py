@@ -16,6 +16,8 @@ class ErrorCode(StrEnum):
     PARSE_FAILED = "parse_failed"
     VALIDATION_FAILED = "validation_failed"
     RETRYABLE_FAILURE = "retryable_failure"
+    REPOSITORY_FAILURE = "repository_failure"
+    VERSION_CONFLICT = "version_conflict"
 
 
 class RagPipelineError(Exception):
@@ -71,3 +73,15 @@ class RetryableFailureError(RagPipelineError):
 
     code = ErrorCode.RETRYABLE_FAILURE
     retryable = True
+
+
+class RepositoryError(RagPipelineError):
+    """持久化驱动或事务边界发生失败。"""
+
+    code = ErrorCode.REPOSITORY_FAILURE
+
+
+class VersionConflictError(RagPipelineError):
+    """发布请求基于的版本与当前生效版本不一致。"""
+
+    code = ErrorCode.VERSION_CONFLICT

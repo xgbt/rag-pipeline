@@ -30,6 +30,10 @@ ocr-table = [
 tokenizer = [
   "tokenizers>=0.20,<1",
 ]
+# M5 PostgreSQL Repository；实现延迟导入，默认安装与离线测试不依赖数据库驱动。
+postgres = [
+  "psycopg[binary]>=3.2,<4",
+]
 
 [project.scripts]
 rag-pipeline = "rag_pipeline.cli:app"

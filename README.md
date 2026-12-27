@@ -2,9 +2,10 @@
 
 面向健身知识库的离线 RAG 数据摄取与评测流水线。当前已完成 M0 版本化契约、M1
 分层解析、M2 层级切片与打标、M3 核心增量 Diff（文档/切片指纹与只读 `DeltaPlanner`）
-以及 M4 批量 Embedding（硅基流动客户端、并发重试、死信和响应契约校验）。CLI 的
-`ingest` 支持单文件解析、切片、`--dry-run` 计划输出和 `--embed` 真实向量化；
-PostgreSQL 入库与评测命令将按 `ROADMAP.md` 继续推进，`eval` 仍是占位实现。
+以及 M4 批量 Embedding（硅基流动客户端、并发重试、死信和响应契约校验）。M5 也已完成：
+PostgreSQL/pgvector 迁移、`PostgresRepository` 原子发布、真实数据库集成测试和 CLI
+`--publish` 均已落地。CLI 的 `ingest` 支持单文件解析、切片、`--dry-run` 计划输出、
+`--embed` 仅向量化以及 `--publish` 向量化并原子发布；`eval` 仍是占位实现。
 
 完整架构说明见 `docs/ARCHITECTURE.md`。
 
@@ -14,17 +15,18 @@ PostgreSQL 入库与评测命令将按 `ROADMAP.md` 继续推进，`eval` 仍是
 rag-pipeline/
 ├── pyproject.toml
 ├── src/rag_pipeline/
-│   ├── cli.py             # ingest 解析+切片+dry-run/--embed / eval 占位
+│   ├── cli.py             # ingest 解析+切片+dry-run/--embed/--publish / eval 占位
 │   ├── config.py          # RAG_ 设置（硅基流动密钥/批处理、切片参数与 tokenizer）
 │   ├── errors.py          # 稳定的错误分类与序列化
 │   ├── fingerprints.py    # doc_hash / chunk_hash 与 Embedding/Chunking 身份
 │   ├── schema.py          # 版本化摄取与评测契约
 │   ├── parsers/           # M1：文件读取、探针路由与分层解析
 │   ├── chunkers/          # M2：章节树、递归切片、表格保护与健身标签
-│   ├── pipeline/          # M3 DeltaPlanner + M4 EmbeddingBatcher；完整摄取编排仍为占位
+│   ├── pipeline/          # M3 DeltaPlanner + M4 EmbeddingBatcher + M5 IngestPipeline
 │   ├── strategies/        # Parser / Chunker / MetadataExtractor / TokenCounter 接口
 │   ├── clients/           # M4：硅基流动客户端、HTTP Transport 与向量校验
-│   └── repository/        # Repository 接口（PostgreSQL 延后到 M5）
+│   └── repository/        # Repository 接口与 M5 PostgreSQL 原子发布实现
+├── migrations/            # M5 PostgreSQL/pgvector 迁移与 active_chunks 只读视图
 ├── eval/                  # 评估数据格式说明
 ├── docs/ARCHITECTURE.md   # 项目架构文件（随开发持续更新）
 ├── tests/fixtures/        # 离线解析样例说明与轻量文本样例
@@ -36,6 +38,8 @@ rag-pipeline/
 
 ```bash
 uv sync
+# M5 可选：安装 PostgreSQL 驱动
+uv sync --extra postgres
 uv run rag-pipeline --help
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md --json
@@ -45,8 +49,16 @@ uv run rag-pipeline ingest tests/fixtures/frontmatter.md --dry-run --json
 export SILICONFLOW_API_KEY="你的密钥"
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md --embed
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md --embed --json
+uv run rag-pipeline ingest tests/fixtures/frontmatter.md --publish
+uv run rag-pipeline ingest tests/fixtures/frontmatter.md --publish --json
 uv run rag-pipeline eval
 uv run pytest
+# 需先安装 pgvector 并执行迁移
+for migration in migrations/*.sql; do
+  psql "$RAG_DATABASE_URL" -v ON_ERROR_STOP=1 -f "$migration"
+done
+# 真实 PostgreSQL/pgvector 集成测试（临时 schema，结束自动清理）
+RAG_TEST_DATABASE_URL="$RAG_DATABASE_URL" uv run pytest tests/test_postgres_integration.py
 ```
 
 解析库已可用：
@@ -83,21 +95,29 @@ float，再统一成 float32，任一失败时 CLI 返回非零。密钥优先�
 
 示例中的 `Qwen/Qwen3-VL-Embedding-8B` 与 `{"image": ...}` 是图片多模态调用；当前流水线
 处理文本切片，因此发送 `input: [text, ...]`。如要尝试其他文本模型，设置
-`RAG_EMBEDDING_MODEL_NAME` 与对应 `RAG_EMBEDDING_DIMENSION` 即可。在 M5 接入 PostgreSQL
-前，CLI dry-run 使用空基线，首次全部显示为 `pending_embed`；复用与淘汰语义已由
-DeltaPlanner 离线测试覆盖。`--embed` 不写数据库，`--dry-run`、`--embed`、`--chunks` 输出
-模式互斥规则见 CLI help。
+`RAG_EMBEDDING_MODEL_NAME` 与对应 `RAG_EMBEDDING_DIMENSION` 即可。`--dry-run` 与
+`--embed` 现在读取 `docs.active_version_id` 对应的真实生效版本；重复导入未变化文档时
+不会发起 Embedding 请求。`--embed` 不写数据库，`--publish` 才执行向量化、发布与版本
+切换；`--publish` 重跑同一内容为幂等 no-op。`--dry-run`、`--embed`、`--publish`、
+`--chunks` 的互斥规则见 CLI help。
 
 `eval` 仍只打印占位信息。切片默认 Token 上限 500、块内重叠 15%，可用
 `RAG_CHUNK_MAX_TOKENS`、`RAG_CHUNK_OVERLAP_RATIO` 调整；精确 Token 计数可按需安装
 `uv sync --extra tokenizer` 并用 `RAG_TOKENIZER_PATH` 指向本地 `tokenizer.json`。
 
+M5 的 `PostgresRepository` 通过 `postgres` 可选依赖加载 `psycopg`，默认安装不引入
+数据库驱动。发布以单文档版本为单位：Embedding 在事务外完成，事务内加文档级
+advisory lock、校验 `base_version_id`、写入新版本并复制未变化切片，再切换
+`docs.active_version_id`；失败整体回滚，旧版本仍可读。`0002_active_chunks_view.sql`
+提供 `active_chunks` 只读视图，在线服务可据此读取当前生效版本的内容、向量、全文索引
+列和标签 metadata。迁移要求 PostgreSQL 16 已安装 `pgvector` 扩展。
+
 ## 下一步
 
-当前契约版本为 `0.1.0`，M0–M4 的核心能力已落地。下一步：
+当前契约版本为 `0.1.0`，M0–M5 已完成。下一步进入 M6：
 
-1. 进入 M5：设计 PostgreSQL/pgvector 迁移与 Repository 实现，将 `ReadyChunk` 写入并原子
-   切换文档版本。
-2. 在 M5 中接入真实生效版本读取与事务发布后，让 `DeltaPlanner` 的 `unchanged`、
-   `pending_embed`、`obsolete_ids` 在 CLI 端到端生效。
-3. 继续用真实本地 `rag_sources/` 做人工 smoke test，默认测试保持离线且不依赖本机绝对路径。
+1. 在 `eval/` 建立 30–50 条金标检索问题与期望切片/Section。
+2. 实现 `EvalRunner`：复用 `BAAI/bge-m3` 向量化问题，基于 `active_chunks` 执行
+   pgvector 余弦检索、`tsvector` 关键词检索与 RRF 融合，输出 Recall@5、MRR 与 Bad Case。
+3. 继续用真实本地 `rag_sources/` 做增量发布与检索回归 smoke test，默认测试保持离线且
+   不依赖本机绝对路径。

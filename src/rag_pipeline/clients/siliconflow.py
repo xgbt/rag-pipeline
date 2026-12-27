@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import cast
 
 from pydantic import JsonValue
@@ -36,7 +36,7 @@ class SiliconFlowEmbeddingClient:
         self._api_key = api_key
         self._model_name = model_name
         self._timeout_seconds = timeout_seconds
-        self._transport = transport or UrllibHttpTransport()
+        self._transport = transport if transport is not None else UrllibHttpTransport()
 
     @property
     def endpoint(self) -> str:
@@ -50,7 +50,7 @@ class SiliconFlowEmbeddingClient:
 
         payload: dict[str, JsonValue] = {
             "model": self._model_name,
-            "input": text_list,
+            "input": cast(JsonValue, text_list),
         }
         headers = {
             "Authorization": f"Bearer {self._api_key}",
