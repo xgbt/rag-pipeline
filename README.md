@@ -1,10 +1,9 @@
 # RAG Pipeline
 
 面向健身知识库的离线 RAG 数据摄取与评测流水线。当前已完成 M0 版本化契约、M1
-分层解析（Markdown/纯文本/PDF/DOCX 路由、RapidOCR 轻量 OCR 与 PDF 表格结构还原）与
-M2 层级切片（章节树、递归下切、块内重叠、表格保护、上下文前缀与领域标签）；
-增量向量化、数据库入库与评测命令将按 `ROADMAP.md` 继续推进。CLI 的 `ingest`
-已支持单文件解析+切片并输出摘要或 JSON，`eval` 仍是占位实现。
+分层解析、M2 层级切片与打标，以及 M3 核心增量 Diff（文档/切片指纹与只读
+`DeltaPlanner`）。CLI 的 `ingest` 支持单文件解析、切片和 `--dry-run` 计划输出；
+Embedding API、PostgreSQL 入库与评测命令将按 `ROADMAP.md` 继续推进，`eval` 仍是占位实现。
 
 完整架构说明见 `docs/ARCHITECTURE.md`。
 
@@ -14,13 +13,14 @@ M2 层级切片（章节树、递归下切、块内重叠、表格保护、上�
 rag-pipeline/
 ├── pyproject.toml
 ├── src/rag_pipeline/
-│   ├── cli.py             # ingest 解析+切片 / eval 命令占位
-│   ├── config.py          # pydantic-settings 配置（含切片参数与 tokenizer 路径）
+│   ├── cli.py             # ingest 解析+切片+dry-run / eval 命令占位
+│   ├── config.py          # RAG_ 设置（Embedding 身份、切片参数与 tokenizer）
 │   ├── errors.py          # 稳定的错误分类与序列化
+│   ├── fingerprints.py    # doc_hash / chunk_hash 与 Embedding/Chunking 身份
 │   ├── schema.py          # 版本化摄取与评测契约
 │   ├── parsers/           # M1：文件读取、探针路由与分层解析
 │   ├── chunkers/          # M2：章节树、递归切片、表格保护与健身标签
-│   ├── pipeline/          # 编排入口占位
+│   ├── pipeline/          # M3：DeltaPlanner；完整 IngestPipeline 仍为占位
 │   ├── strategies/        # Parser / Chunker / MetadataExtractor / TokenCounter 接口
 │   ├── clients/           # Embedding / Rerank 接口
 │   └── repository/        # Repository 接口
@@ -39,6 +39,8 @@ uv run rag-pipeline --help
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md --json
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md --chunks
+uv run rag-pipeline ingest tests/fixtures/frontmatter.md --dry-run
+uv run rag-pipeline ingest tests/fixtures/frontmatter.md --dry-run --json
 uv run rag-pipeline eval
 uv run pytest
 ```
@@ -64,14 +66,21 @@ uv sync --extra ocr-table
 
 `ingest` 完成单文件解析、章节树与切片并打印摘要（`--json` 输出含 `sections` 的完整
 `ParsedDocument`，`--chunks` 输出 `ChunkDraft` 列表），不会向量化或写入数据库；
+`--dry-run` 额外输出只读 `DeltaPlan`（`--json` 时输出完整计划 JSON），当前与
+`--chunks` 互斥。`doc_hash` 覆盖正文、解析器身份、切片参数与 schema 版本；
+`chunk_hash` 覆盖 `embedding_text`、`metadata` 与 Embedding 模型/维度/向量版本，
+相关配置为 `RAG_EMBEDDING_MODEL_NAME`、`RAG_EMBEDDING_DIMENSION`、
+`RAG_EMBEDDING_VECTOR_VERSION`。在 M5 接入 PostgreSQL 前，CLI dry-run 使用空基线，
+因此首次全部显示为 `pending_embed`；复用和淘汰语义已由 DeltaPlanner 离线测试覆盖。
 `eval` 仍只打印占位信息。切片默认 Token 上限 500、块内重叠 15%，可用
 `RAG_CHUNK_MAX_TOKENS`、`RAG_CHUNK_OVERLAP_RATIO` 调整；精确 Token 计数可按需安装
 `uv sync --extra tokenizer` 并用 `RAG_TOKENIZER_PATH` 指向本地 `tokenizer.json`。
 
 ## 下一步
 
-当前契约版本为 `0.1.0`，M0/M1/M2 已落地。下一步：
+当前契约版本为 `0.1.0`，M0/M1/M2 与 M3 核心已落地。下一步：
 
-1. 进入 M3：文档/切片指纹与增量 Diff 计划。
-2. 同步更新 `docs/ARCHITECTURE.md` 的里程碑状态与指纹组成。
-3. 用真实本地 `rag_sources/` 做人工 smoke test，默认测试保持离线且不依赖本机绝对路径。
+1. 进入 M4：批量向量化、并发/重试、死信与响应契约校验，复用现有 Embedding 身份配置。
+2. 在 M5 接入 PostgreSQL 后，将 `DeltaPlanner` 的 Repository 替换为真实只读生效版本查询，
+   使重复导入与 `obsolete_ids` 在 CLI 端到端生效。
+3. 继续用真实本地 `rag_sources/` 做人工 smoke test，默认测试保持离线且不依赖本机绝对路径。

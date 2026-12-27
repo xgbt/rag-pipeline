@@ -25,7 +25,7 @@ def test_cli_ingest_prints_parse_summary() -> None:
     assert "页码映射: 0 段" in result.output
     assert "章节数: 4" in result.output
     assert "切片数: 2" in result.output
-    assert "M2 已完成章节树与切片" in result.output
+    assert "使用 --dry-run 查看增量计划" in result.output
 
 
 def test_cli_ingest_json_output_matches_parsed_document() -> None:
@@ -44,6 +44,49 @@ def test_cli_ingest_json_output_matches_parsed_document() -> None:
     assert payload["metadata"]["category"] == "strength"
     assert len(payload["sections"]) == 4
     assert payload["sections"][1]["title"] == "基础训练"
+
+
+def test_cli_ingest_dry_run_prints_initial_delta_plan() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--dry-run"],
+    )
+
+    assert result.exit_code == 0
+    assert "文档指纹:" in result.output
+    assert "基线版本: 无" in result.output
+    assert "未变化: 0" in result.output
+    assert "待向量化: 2" in result.output
+    assert "待淘汰: 0" in result.output
+    assert "PostgreSQL 基线随 M5 接入" in result.output
+
+
+def test_cli_ingest_dry_run_json_outputs_delta_plan() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--dry-run", "--json"],
+    )
+
+    assert result.exit_code == 0
+    payload = json.loads(result.output)
+    assert payload["schema_version"] == "0.1.0"
+    assert payload["document"]["source_uri"].endswith("frontmatter.md")
+    assert payload["document"]["base_version_id"] is None
+    assert payload["document"]["target_version_id"] is None
+    assert len(payload["document"]["doc_hash"]) == 64
+    assert payload["unchanged"] == []
+    assert len(payload["pending_embed"]) == 2
+    assert payload["obsolete_ids"] == []
+
+
+def test_cli_ingest_rejects_dry_run_with_chunks_output() -> None:
+    result = CliRunner().invoke(
+        app,
+        ["ingest", str(FIXTURES / "frontmatter.md"), "--dry-run", "--chunks"],
+    )
+
+    assert result.exit_code == 2
+    assert "--chunks 与 --dry-run 不能同时使用" in result.output
 
 
 def test_cli_ingest_chunks_output_lists_chunk_drafts() -> None:

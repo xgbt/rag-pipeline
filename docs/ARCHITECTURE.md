@@ -1,6 +1,6 @@
 # RAG Pipeline 架构
 
-> 状态：随开发持续演进。当前已完成 M0 契约基线、M1 分层解析（含 RapidOCR 轻量 OCR、PDF 表格结构还原与 DOCX 合并单元格去重）与 M2 层级切片与打标；M3–M6 尚未实现。
+> 状态：随开发持续演进。当前已完成 M0 契约基线、M1 分层解析、M2 层级切片与 M3 核心增量 Diff（文档/切片指纹与只读 DeltaPlanner）；M3 的 PostgreSQL 基线读取随 M5 接入，M4–M6 尚未实现。
 > 本文档是仓库内的架构事实来源，每次新增模块、契约或里程碑进展时同步更新。
 
 ## 1. 系统目标与边界
@@ -18,8 +18,9 @@
 src/rag_pipeline/
 ├── schema.py            # 版本化数据契约（唯一事实来源）
 ├── errors.py            # 稳定错误分类与 JSON 安全上下文
-├── config.py            # RAG_ 前缀设置（数据库、Embedding、切片参数与 tokenizer 路径）
-├── cli.py               # Typer 命令入口（ingest 解析+切片，eval 占位，version）
+├── config.py            # RAG_ 前缀设置（数据库、Embedding 身份、切片参数与 tokenizer 路径）
+├── fingerprints.py      # doc_hash / chunk_hash 与 Embedding/Chunking 身份
+├── cli.py               # Typer 命令入口（ingest 解析+切片+dry-run，eval 占位，version）
 ├── parsers/             # M1：读取文件、探针路由与分层解析
 │   ├── common.py        # 文本规范化、来源解析、分页组装、表格渲染与 OCR 回退包装
 │   ├── loading.py       # 本地文件 -> Doc
@@ -36,7 +37,9 @@ src/rag_pipeline/
 │   ├── data/fitness-tags.json # 标签词典（version + categories）
 │   └── tokens.py        # TokenCounter：启发式估算 / 本地 tokenizer
 ├── strategies/          # Parser/Chunker/MetadataExtractor/TokenCounter Protocol
-├── pipeline/            # 编排层占位（IngestPipeline 依赖各 Protocol，流程尚未实现）
+├── pipeline/            # 编排层：DeltaPlanner 已实现，IngestPipeline 仍为占位
+│   ├── delta.py         # 当前文档生效版本只读比对与 DeltaPlan
+│   └── ingest.py        # 完整摄取编排占位
 ├── clients/             # EmbeddingClient/RerankClient Protocol
 └── repository/          # Repository Protocol（PostgreSQL 实现延后）
 
@@ -50,7 +53,7 @@ docs/
 ```
 
 依赖方向：`parsers -> schema/errors/strategies`（解析器共享辅助在 `parsers/common.py`）；
-`chunkers -> schema/strategies/errors`；`pipeline -> strategies/clients/repository/schema`；
+`chunkers -> fingerprints/schema/strategies/errors`；`pipeline -> fingerprints/repository/schema`；
 `repository` 只依赖 `schema` 契约，不得反向依赖 CLI 或外部驱动细节。
 
 ## 3. 数据流
@@ -78,9 +81,17 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
      ┌──────────────────┴──────────────────┐
      ▼                                     ▼
  ParsedDocument（填充 sections）      ChunkDraft[]（raw/prefix/embedding/metadata/hash）
+                        │                                     │
+                        └──────────────────┬──────────────────┘
+                                           ▼
+                                  DeltaPlanner
+                   （doc_hash/chunk_hash 对比当前文档生效版本）
+                                           │
+                                           ▼
+                 DeltaPlan（unchanged / pending_embed / obsolete_ids）
 ```
 
-后续里程碑在此之上串联 `DeltaPlanner -> EmbeddingBatcher -> Repository`，
+后续里程碑在此之上串联 `EmbeddingBatcher -> Repository`，
 并由 `EvalRunner` 复用同一套检索与评测契约。
 
 ## 4. M1 分层解析设计
@@ -91,11 +102,11 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 - 无扩展名时才回退 `media_type`；已知扩展名与 `media_type` 冲突时以扩展名为准。
 - 不支持的扩展名或媒体类型显式抛出 `UnsupportedInputError`，不做静默降级。
 - DOCX 只进入 DOCX 解析分支，禁止误走 PDF 解析。
-- CLI `rag-pipeline ingest <单个文件> [--json] [--chunks]` 走 `load_doc -> FileParser ->
-  HierarchicalChunker.chunk_document`，输出解析/切片摘要、含 `sections` 的完整
-  `ParsedDocument` JSON 或 `ChunkDraft` JSON 列表；PDF 表格探测会屏蔽 PyMuPDF 首次调用写入
-  stdout 的提示，保证 `--json` 的 stdout 只包含 JSON。完整摄取流程与 `eval` 尚未接入；
-  另有 `version` 子命令输出版本号。
+- CLI `rag-pipeline ingest <单个文件> [--json] [--chunks] [--dry-run]` 走
+  `load_doc -> FileParser -> HierarchicalChunker.chunk_document`，输出解析/切片摘要、
+  含 `sections` 的完整 `ParsedDocument` JSON、`ChunkDraft` JSON 列表，或只读 `DeltaPlan`；
+  PDF 表格探测会屏蔽 PyMuPDF 首次调用写入 stdout 的提示，保证 `--json` 的 stdout 只包含
+  JSON。完整摄取流程与 `eval` 尚未接入；另有 `version` 子命令输出版本号。
 
 ### 4.2 Markdown 与纯文本
 
@@ -210,8 +221,8 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   `embedding_text = context_prefix + "\n" + raw_content`，`raw_content` 为不含前缀的正文。
 - `chunk_id = chk-<sha256(source_uri, section_id, raw_content, occurrence)[:16]>`，
   同内容重复时用 occurrence 消歧，保证内容寻址且与全局顺序无关；
-  `chunk_hash = sha256(embedding_text + "\n" + canonical(metadata))`（M3 再并入
-  `embedding_signature`）。
+  `chunk_hash` 由 `embedding_text`、规范化 `metadata` 与 `embedding_signature` 共同计算
+  （见第 6.1 节），因此 Embedding 模型、维度或向量版本变化会使同 ID 切片失效。
 - `metadata` 顶层携带 small-to-big 所需的结构字段：`chunk_index`（Section 内序号）、
   `token_count`（`embedding_text` 的 Token 数）、`is_standalone`（表格块为 true）；
   拆分表格额外带 `table_split=true`；领域标签由提取器收拢在 `metadata.tags` 下合并。
@@ -231,7 +242,47 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   `FitnessTagExtractor` 支持传入自定义词典路径，改词典时同步升级 `version` 以便通过
   `chunk_hash` 触发重算。
 
-## 6. 契约与输出约定
+## 6. M3 幂等与增量 Diff（`fingerprints.py` / `pipeline/delta.py`）
+
+### 6.1 指纹组成
+
+- 所有指纹先按 key 排序、无多余空白的 canonical JSON 序列化，再计算 SHA-256；禁止
+  `NaN`/`Infinity` 进入载荷。
+- `doc_hash` 覆盖 `normalized_markdown`、`parser_signature`、`chunk_params` 与
+  `schema_version`。`parser_signature` 只取 `ParserInfo.name/version/route/fallback_reason`，
+  不把随文档变化的 probe 统计或告警写入解析器身份；`chunk_params` 覆盖 `max_tokens`、
+  `overlap_ratio` 和 tokenizer 身份。启发式 counter 固定为 `heuristic-v1`，本地 tokenizer
+  使用文件内容 SHA-256，自定义 counter 使用类身份。
+- `chunk_hash` 覆盖 `embedding_text`、`metadata` 和 `embedding_signature`
+  （`model_name`、`dimension`、`vector_version`）。`chunk_id` 仍由来源、Section、原始内容
+  与 occurrence 决定，不包含 Embedding 配置；模型或维度变化时 ID 保持稳定、hash 变化，
+  因而进入 `pending_embed` 而不是被误判为未变化。
+- `EmbeddingSignature` 与 `ChunkingSignature` 是不可变值对象；CLI 使用
+  `RAG_EMBEDDING_MODEL_NAME`、`RAG_EMBEDDING_DIMENSION`、`RAG_EMBEDDING_VECTOR_VERSION`
+  和 TokenCounter 身份构造同一份指纹配置。
+
+### 6.2 `DeltaPlanner`
+
+- `DeltaPlanner.plan()` 只通过 `Repository.get_active_version(source_uri)` 读取当前逻辑文档
+  的生效版本，不调用 `publish_version`；测试使用记录型 Repository 证明规划阶段零写入。
+- `plan_against()` 接受显式 `ActiveVersion | None`，校验本次切片 ID 唯一、每个
+  `chunk_hash` 与当前 `embedding_signature` 匹配、生效版本属于同一 `source_uri`，防止
+  跨文档错误淘汰。
+- 分类规则：ID 与 hash 都命中为 `unchanged`；新增或同 ID 但 hash 变化为
+  `pending_embed`；只在当前文档生效版本中存在而本次不存在的 ID 为 `obsolete_ids`。
+  校验失败统一抛出 `ContractValidationError`。
+- 计划只记录 `base_version_id` 与 `doc_hash`，`target_version_id` 留给后续发布阶段生成；
+  `obsolete_ids` 仅作为计划输出，真正删除或失效切换必须等新向量成功后在 M5 事务内完成。
+
+### 6.3 CLI `--dry-run` 边界
+
+- `ingest --dry-run` 解析、切片并输出 `DeltaPlan` 摘要；配合 `--json` 输出完整计划 JSON，
+  不调用 Embedding 或写仓库，且与 `--chunks` 互斥。
+- 在 M5 接入真实 PostgreSQL 基线读取之前，CLI 使用空基线，因此首次 dry-run 全部进入
+  `pending_embed`。重复导入复用与增量淘汰语义由 `DeltaPlanner` 注入
+  `Repository`/`ActiveVersion` 的离线测试覆盖，M5 替换为真实只读查询后即可端到端生效。
+
+## 7. 契约与输出约定
 
 - 所有解析器返回同一 `ParsedDocument` 契约；`ContractModel` 固定 `schema_version`
   为 `0.1.0`，并采用不可变、严格校验、JSON 安全的模型配置。
@@ -245,7 +296,8 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   与 `metadata`；`sections` 章节树由 M2 `chunkers/` 统一构建，解析器不伪造空壳节点。
 - 解析错误统一使用 `ParseFailedError`（损坏/不可读/格式错误）或
   `UnsupportedInputError`（不支持格式或缺少可选依赖），不吞掉错误或静默截断内容；
-  契约校验失败使用 `ContractValidationError`，可重试依赖失败使用 `RetryableFailureError`。
+  契约校验失败使用 `ContractValidationError`（包括切片 ID 重复、`chunk_hash` 与当前
+  Embedding 配置不匹配、生效版本跨文档），可重试依赖失败使用 `RetryableFailureError`。
 - 当前解析告警码：
   - PDF 探针：`complex_table`、`table_probe_failed`；OCR 回退包装：`parser_fallback`。
   - PDF 原生：`pdf_table_probe_failed`、`pdf_table_merged_cells`。
@@ -259,7 +311,7 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   `empty_pages`、`page_count`（经 `PDFParser` 时附带 `probe`）。
 - 所有 `metadata` 必须是 JSON 安全值；禁止把驱动对象、Path 或二进制内容写入契约。
 
-## 7. 测试与真实数据
+## 8. 测试与真实数据
 
 - 离线单测不依赖外网、OCR 模型或真实数据库；PDF/DOCX 夹具由
   `tests/fixture_builders.py` 确定性生成，覆盖简单 PDF、空白封面、扫描 PDF、跨页复杂
@@ -274,27 +326,31 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 - M2 切片测试使用 `CharCounter` 精确控制预算，覆盖章节树（跳级/深层/无标题/代码块/页码
   映射）、递归下切、块内重叠与跨章节隔离、硬切兜底、表格整表保护与超长表格按行拆分
   （表头重复与 `chunk_table_split` 告警）、上下文前缀去重、内容寻址 ID 与标签提取。
+- M3 测试覆盖 canonical JSON、Embedding/Chunking 身份、文档与切片指纹各输入变化，以及
+  `DeltaPlanner` 的无基线、全量复用、单段变更、章节删除、同 ID 改 metadata、模型/维度/
+  向量版本失效、跨文档拒绝、重复 ID 拒绝和只读 Repository；CLI 测试覆盖摘要与 JSON
+  `--dry-run`。
 - 本地真实资料位于仓库外 `rag_sources/`，用 `probe_pdf`/`probe_docx` 和
   `FileParser` 做人工 smoke，不将其路径写入默认测试。
 - 质量门：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`、
   `uv run mypy`。
 
-## 8. 里程碑演进
+## 9. 里程碑演进
 
 | 里程碑 | 状态 | 主要落点 | 对架构文档的更新点 |
 | --- | --- | --- | --- |
 | M0 契约与测试基线 | 已完成 | `schema.py`、`errors.py`、`strategies/` | 契约模型与错误分类 |
 | M1 分层解析 | 已完成 | `parsers/`（原生 + RapidOCR + 表格还原）、`tests/fixture_builders.py` | 本文档第 4 节 |
 | M2 层级切片与打标 | 已完成 | `chunkers/`（章节树、递归切片、表格保护、标签、Token 计数） | 本文档第 5 节 |
-| M3 幂等与增量 Diff | 待开始 | `pipeline/` 中 DeltaPlanner 与指纹 | 哈希组成、`--dry-run` 语义 |
+| M3 幂等与增量 Diff | 核心已完成 | `fingerprints.py`、`pipeline/delta.py`、CLI `--dry-run`；PostgreSQL 基线读取随 M5 | 本文档第 6 节 |
 | M4 批量向量化 | 待开始 | `clients/` 真实客户端、批处理与死信 | 重试/并发/契约校验 |
 | M5 事务入库与版本切换 | 待开始 | `repository/` PostgreSQL 实现与迁移 | 表结构、事务边界、索引 |
 | M6 自动化检索评测 | 待开始 | `eval/`、`EvalRunner` | 指标、报告格式、回归门禁 |
 
-## 9. 维护规则
+## 10. 维护规则
 
 1. 新增模块、跨层依赖或公共契约时，同步更新本文档的目录树、数据流与职责说明。
-2. 每次里程碑推进时更新第 8 节状态，并记录新的配置项、错误分支与测试策略。
+2. 每次里程碑推进时更新第 9 节状态，并记录新的配置项、错误分支与测试策略。
 3. 代码注释与 docstring 统一使用中文；标识符、错误码、契约字段名保持英文。
 4. 新增外部依赖需说明必选/可选归属；可选重依赖必须懒加载，不阻塞离线测试。
 5. 不为测试提交大型或受版权限制的原始资料；优先使用确定性生成器或轻量替身。

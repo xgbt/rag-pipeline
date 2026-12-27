@@ -15,6 +15,7 @@ from rag_pipeline.chunkers import (
     HierarchicalChunker,
     build_token_counter,
 )
+from rag_pipeline.fingerprints import EmbeddingSignature
 from rag_pipeline.schema import ChunkDraft, ParsedDocument, ParserInfo
 from rag_pipeline.strategies import Chunker
 
@@ -40,11 +41,13 @@ def make_chunker(
     max_tokens: int = 500,
     overlap_ratio: float = 0.15,
     metadata_extractor: FitnessTagExtractor | None = None,
+    embedding_signature: EmbeddingSignature | None = None,
 ) -> HierarchicalChunker:
     return HierarchicalChunker(
         token_counter=CharCounter(),
         config=ChunkConfig(max_tokens=max_tokens, overlap_ratio=overlap_ratio),
         metadata_extractor=metadata_extractor,
+        embedding_signature=embedding_signature,
     )
 
 
@@ -61,6 +64,18 @@ def test_chunker_builds_context_prefix_and_embedding_text() -> None:
     assert chunk.metadata["is_standalone"] is False
     assert chunk.metadata["token_count"] == len(chunk.embedding_text)
     assert len(chunk.chunk_hash) == 64
+
+
+def test_chunker_hash_changes_with_embedding_signature_but_id_stays_stable() -> None:
+    document = make_doc("# 训练示例\n\n深蹲动作。")
+
+    default_chunk = make_chunker().chunk(document)[0]
+    changed_chunk = make_chunker(
+        embedding_signature=EmbeddingSignature(model_name="other-model", dimension=768)
+    ).chunk(document)[0]
+
+    assert changed_chunk.chunk_id == default_chunk.chunk_id
+    assert changed_chunk.chunk_hash != default_chunk.chunk_hash
 
 
 def test_chunker_handles_document_without_headings() -> None:

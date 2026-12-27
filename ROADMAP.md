@@ -1,11 +1,11 @@
 # RAG Pipeline Roadmap
 
-> 状态：M0、M1、M2 已完成；下一步 M3
+> 状态：M0、M1、M2 已完成；M3 核心已完成（PostgreSQL 基线随 M5），下一步 M4
 > 目标：构建一条可增量运行、可回归评测的离线 RAG 数据处理流水线，并以统一契约向在线 Go 检索服务提供 PostgreSQL 中的切片、向量、全文索引和元数据。
 
 ## 当前基线
 
-仓库目前是可运行的 Python 3.12 骨架：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似），DOCX 合并单元格按锚点去重、覆盖位置留空。M2 层级切片已落地：`chunkers/` 构建章节树、章节内递归下切并保留块内 15% 重叠、表格整表保护与超长表格按行拆分（重复表头并告警）、`[文档 > H1 > H2]` 上下文前缀、small-to-big 所需 metadata（`chunk_index`/`token_count`/`is_standalone`）以及器械/肌群/伤病禁忌标签；Token 计数支持启发式估算与本地 tokenizer。CLI `ingest` 支持单文件解析+切片摘要、`--json` 与 `--chunks` 输出；架构说明见 `docs/ARCHITECTURE.md`。尚未实现增量 Diff、Embedding、数据库写入或评测。
+仓库目前是可运行的 Python 3.12 骨架：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似），DOCX 合并单元格按锚点去重、覆盖位置留空。M2 层级切片已落地：`chunkers/` 构建章节树、章节内递归下切并保留块内 15% 重叠、表格整表保护与超长表格按行拆分（重复表头并告警）、`[文档 > H1 > H2]` 上下文前缀、small-to-big 所需 metadata（`chunk_index`/`token_count`/`is_standalone`）以及器械/肌群/伤病禁忌标签；Token 计数支持启发式估算与本地 tokenizer。M3 指纹与只读增量计划已落地：`fingerprints.py` 统一计算 `doc_hash`/`chunk_hash`，`pipeline/delta.py` 的 `DeltaPlanner` 按当前文档生效版本输出 `unchanged`/`pending_embed`/`obsolete_ids`，CLI `ingest` 支持 `--dry-run`（及 `--json`）查看计划。CLI 当前使用空基线，真实 PostgreSQL 生效版本读取随 M5 接入；尚未实现 Embedding、数据库写入或评测。架构说明见 `docs/ARCHITECTURE.md`。
 
 ## 路线图总览
 
@@ -91,11 +91,13 @@ ingest(source)
 
 **验收标准**：重复导入不变文档产生零 Embedding 调用和零数据库写入；修改一个段落后只重算受影响切片；删除章节后旧切片进入 `obsolete_ids`；Embedding 失败或任务中断时原生效版本保持完整。
 
+**当前实现**：`fingerprints.py`、`pipeline/delta.py` 与 CLI `--dry-run` 已实现，离线测试通过记录型 Repository 覆盖全量复用、局部变更、删除、Embedding 身份失效、跨文档隔离和零写入。CLI 在 M5 前按空基线展示初始计划；真实数据库基线读取与发布事务随 M5 接入。
+
 ## M4：批量向量化与契约护栏
 
 **目标**：在 RPM/TPM 限制下稳定吞吐，确保写入向量空间的模型、维度和数值始终符合契约。
 
-- 在 `Settings` 中增加可配置项：Embedding API URL、模型名（默认 `bge-m3`）、维度（1024）、批大小（默认 32）、最大并发（默认 3）、超时、最大重试次数和明文密钥来源；配置使用 `RAG_` 前缀，密钥只从环境变量读取。
+- 复用 `Settings` 中已有的 Embedding API URL、模型名（默认 `bge-m3`）、维度（1024）和向量版本，新增批大小（默认 32）、最大并发（默认 3）、超时、最大重试次数和明文密钥来源；配置使用 `RAG_` 前缀，密钥只从环境变量读取。
 - 按批打包请求并保持切片与响应的顺序对应；用信号量限制并发；仅对 429、5xx、超时/连接抖动执行指数退避，建议 1s → 2s → 4s 并加入抖动，最多重试 3 次；4xx 参数/鉴权错误不盲目重试。
 - 重试耗尽后把失败信息追加到死信文件（默认 `dead_letter.jsonl`，路径可配置），包含文档/切片指纹、尝试次数、错误类型和关联 ID；不得记录 API Key 或整段敏感原文。单条死信不阻断其他批次，但只要某文档存在失败切片，该文档整体不得切换新版本。
 - 成功响应必须断言：返回模型名等于配置、向量数量等于请求数量、每条向量长度等于配置维度（1024）、所有值为有限 float（无 NaN/Inf），并统一为 float32。任何契约失败按失败处理，禁止截断、补零或静默降级。

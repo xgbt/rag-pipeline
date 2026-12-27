@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
+from pathlib import Path
 
 from rag_pipeline.errors import UnsupportedInputError
 from rag_pipeline.strategies.base import TokenCounter
@@ -15,6 +17,8 @@ _SYMBOL_RE = re.compile(r"[^\w\s]")
 
 class HeuristicTokenCounter:
     """无模型依赖的确定性估算：CJK 字符 1 Token、英文词每 3 字符 1 Token、符号 1 Token。"""
+
+    signature = "heuristic-v1"
 
     def count(self, text: str) -> int:
         cjk = len(_CJK_RE.findall(text))
@@ -35,9 +39,27 @@ class TokenizerCounter:
                 details={"install": "uv sync --extra tokenizer"},
             ) from exc
         self._tokenizer = Tokenizer.from_file(tokenizer_path)
+        self.signature = f"tokenizer-sha256:{_file_sha256(tokenizer_path)}"
 
     def count(self, text: str) -> int:
         return len(self._tokenizer.encode(text, add_special_tokens=False).ids)
+
+
+def _file_sha256(path: str) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as handle:
+        for block in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def token_counter_signature(counter: TokenCounter) -> str:
+    """返回 TokenCounter 的稳定身份，供文档指纹判定是否失效。"""
+    signature = getattr(counter, "signature", None)
+    if isinstance(signature, str) and signature.strip():
+        return signature
+    counter_type = type(counter)
+    return f"custom:{counter_type.__module__}.{counter_type.__qualname__}"
 
 
 def build_token_counter(tokenizer_path: str | None) -> TokenCounter:

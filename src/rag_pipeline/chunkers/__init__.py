@@ -7,6 +7,7 @@ from rag_pipeline.chunkers.tokens import (
     HeuristicTokenCounter,
     TokenizerCounter,
     build_token_counter,
+    token_counter_signature,
 )
 
 __all__ = [
@@ -19,4 +20,5 @@ __all__ = [
     "TokenizerCounter",
     "build_sections",
     "build_token_counter",
+    "token_counter_signature",
 ]

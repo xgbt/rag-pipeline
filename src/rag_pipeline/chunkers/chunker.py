@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -13,6 +12,12 @@ from pydantic import JsonValue
 
 from rag_pipeline.chunkers.sections import build_sections, update_fence
 from rag_pipeline.chunkers.tokens import HeuristicTokenCounter
+from rag_pipeline.fingerprints import (
+    DEFAULT_EMBEDDING_SIGNATURE,
+    ChunkingSignature,
+    EmbeddingSignature,
+    compute_chunk_hash,
+)
 from rag_pipeline.schema import ChunkDraft, ParsedDocument, ParseWarning, SectionNode
 from rag_pipeline.strategies.base import MetadataExtractor, TokenCounter
 
@@ -32,6 +37,14 @@ class ChunkConfig:
             raise ValueError("max_tokens must be positive")
         if not 0.0 <= self.overlap_ratio < 1.0:
             raise ValueError("overlap_ratio must be within [0, 1)")
+
+    def fingerprint(self, tokenizer_signature: str) -> ChunkingSignature:
+        """生成用于 doc_hash 的不可变切片参数身份。"""
+        return ChunkingSignature(
+            max_tokens=self.max_tokens,
+            overlap_ratio=self.overlap_ratio,
+            tokenizer_signature=tokenizer_signature,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -248,12 +261,6 @@ def _chunk_id(source_uri: str, section_id: str, raw_content: str, occurrence: in
     return f"chk-{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:16]}"
 
 
-def _chunk_hash(embedding_text: str, metadata: dict[str, JsonValue]) -> str:
-    """根据嵌入文本与规范化元数据生成块内容哈希。"""
-    canonical = json.dumps(metadata, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    return hashlib.sha256(f"{embedding_text}\n{canonical}".encode()).hexdigest()
-
-
 class HierarchicalChunker:
     """按章节树切片：章节内递归下切、块内重叠、表格独立成块并附上下文前缀。"""
 
@@ -263,10 +270,12 @@ class HierarchicalChunker:
         token_counter: TokenCounter | None = None,
         config: ChunkConfig | None = None,
         metadata_extractor: MetadataExtractor | None = None,
+        embedding_signature: EmbeddingSignature | None = None,
     ) -> None:
         self._counter = token_counter or HeuristicTokenCounter()
         self._config = config or ChunkConfig()
         self._metadata_extractor = metadata_extractor
+        self._embedding_signature = embedding_signature or DEFAULT_EMBEDDING_SIGNATURE
 
     def chunk(self, document: ParsedDocument) -> Sequence[ChunkDraft]:
         return self.chunk_document(document).chunks
@@ -373,7 +382,11 @@ class HierarchicalChunker:
                 context_prefix=prefix,
                 embedding_text=embedding_text,
                 metadata=meta,
-                chunk_hash=_chunk_hash(embedding_text, meta),
+                chunk_hash=compute_chunk_hash(
+                    embedding_text,
+                    meta,
+                    self._embedding_signature,
+                ),
             )
 
         enriched: dict[str, JsonValue] = {
