@@ -8,7 +8,7 @@ from importlib import import_module
 from types import TracebackType
 from typing import Protocol, cast
 
-from pydantic import JsonValue
+from pydantic import JsonValue, ValidationError
 
 from rag_pipeline.errors import (
     ContractValidationError,
@@ -16,7 +16,13 @@ from rag_pipeline.errors import (
     RepositoryError,
     VersionConflictError,
 )
-from rag_pipeline.schema import ActiveVersion, ChunkIdentity, VersionPublication
+from rag_pipeline.schema import (
+    ActiveVersion,
+    ChunkIdentity,
+    ParserInfo,
+    SearchHit,
+    VersionPublication,
+)
 
 VECTOR_DIMENSION = 1024
 
@@ -215,6 +221,64 @@ SET active_version_id = %s, doc_hash = %s, updated_at = now()
 WHERE source_uri = %s
 """
 
+_VECTOR_SEARCH = """
+SELECT
+    chunk_id,
+    section_id,
+    source_uri,
+    version_id,
+    raw_content,
+    context_prefix,
+    metadata,
+    1 - (embedding <=> %s::vector) AS score
+FROM active_chunks
+WHERE metadata @> %s::jsonb
+ORDER BY embedding <=> %s::vector, source_uri, chunk_id
+LIMIT %s
+"""
+
+_KEYWORD_SEARCH = """
+WITH query AS (
+    SELECT CASE
+        WHEN token_text IS NULL THEN NULL::tsquery
+        ELSE to_tsquery('simple', token_text)
+    END AS tsquery
+    FROM (
+        SELECT string_agg(DISTINCT token, ' | ') AS token_text
+        FROM regexp_split_to_table(rag_search_tokens(%s), ' ') AS token
+        WHERE token <> ''
+    ) AS tokens
+)
+SELECT
+    c.chunk_id,
+    c.section_id,
+    c.source_uri,
+    c.version_id,
+    c.raw_content,
+    c.context_prefix,
+    c.metadata,
+    ts_rank(c.search_vector, query.tsquery) AS score
+FROM active_chunks AS c, query
+WHERE query.tsquery IS NOT NULL
+  AND c.search_vector @@ query.tsquery
+  AND c.metadata @> %s::jsonb
+ORDER BY score DESC, c.source_uri, c.chunk_id
+LIMIT %s
+"""
+
+_SELECT_ACTIVE_PARSER_INFOS = """
+SELECT parser_info
+FROM (
+    SELECT DISTINCT v.parser_info
+    FROM docs AS d
+    JOIN doc_versions AS v
+      ON v.source_uri = d.source_uri
+     AND v.version_id = d.active_version_id
+    WHERE d.active_version_id IS NOT NULL
+) AS active_parser
+ORDER BY parser_info::text
+"""
+
 
 class PostgresRepository:
     """通过单事务发布文档版本，并以文档级 advisory lock 串行化并发发布。"""
@@ -270,6 +334,65 @@ class PostgresRepository:
             raise _repository_failure("读取 PostgreSQL 生效版本失败", exc) from exc
         finally:
             _safe_close(connection)
+
+    def vector_search(
+        self,
+        query_vector: Sequence[float],
+        *,
+        limit: int,
+        metadata_filters: Mapping[str, JsonValue] | None = None,
+    ) -> list[SearchHit]:
+        """通过 pgvector 余弦相似度查询 active_chunks。"""
+        vector_literal = _vector_literal(query_vector)
+        filters_literal = _json_text(dict(metadata_filters or {}))
+        rows = self._fetch_rows(
+            _VECTOR_SEARCH,
+            (vector_literal, filters_literal, vector_literal, _require_limit(limit)),
+            failure_message="PostgreSQL 向量检索失败",
+        )
+        return [_search_hit_from_row(row) for row in rows]
+
+    def keyword_search(
+        self,
+        query_text: str,
+        *,
+        limit: int,
+        metadata_filters: Mapping[str, JsonValue] | None = None,
+    ) -> list[SearchHit]:
+        """通过 CJK 二元分词与 tsvector 全文检索 active_chunks。"""
+        normalized_query = query_text.strip()
+        if not normalized_query:
+            return []
+        filters_literal = _json_text(dict(metadata_filters or {}))
+        rows = self._fetch_rows(
+            _KEYWORD_SEARCH,
+            (normalized_query, filters_literal, _require_limit(limit)),
+            failure_message="PostgreSQL 关键词检索失败",
+        )
+        return [_search_hit_from_row(row) for row in rows]
+
+    def list_active_parser_infos(self) -> list[ParserInfo]:
+        """返回生效文档版本的解析器身份，供评测报告记录解析器版本。"""
+        rows = self._fetch_rows(
+            _SELECT_ACTIVE_PARSER_INFOS,
+            None,
+            failure_message="读取 PostgreSQL 解析器信息失败",
+        )
+        infos: list[ParserInfo] = []
+        for row in rows:
+            if len(row) != 1:
+                raise RepositoryError(
+                    "PostgreSQL 解析器信息结果列数不符合预期",
+                    details={"expected_columns": 1, "actual_columns": len(row)},
+                )
+            try:
+                infos.append(ParserInfo.model_validate(row[0]))
+            except ValidationError as exc:
+                raise RepositoryError(
+                    "PostgreSQL 解析器信息不符合 ParserInfo 契约",
+                    details={"error": str(exc)},
+                ) from exc
+        return infos
 
     def publish_version(self, publication: VersionPublication) -> None:
         """在单一事务内写入完整版本、复制复用切片并切换生效指针。"""
@@ -562,6 +685,30 @@ class PostgresRepository:
             for ready in publication.ready_chunks
         ]
 
+    def _fetch_rows(
+        self,
+        query: str,
+        params: Sequence[object] | None,
+        *,
+        failure_message: str,
+    ) -> list[tuple[object, ...]]:
+        connection = self._connect()
+        try:
+            self._require_transactional_connection(connection)
+            with connection.cursor() as cursor:
+                cursor.execute(query, params)
+                rows = cursor.fetchall()
+            connection.rollback()
+            return rows
+        except RagPipelineError:
+            _safe_rollback(connection)
+            raise
+        except Exception as exc:
+            _safe_rollback(connection)
+            raise _repository_failure(failure_message, exc) from exc
+        finally:
+            _safe_close(connection)
+
     def _connect(self) -> _Connection:
         factory = self._connection_factory
         if factory is None:
@@ -577,6 +724,48 @@ class PostgresRepository:
     def _require_transactional_connection(connection: _Connection) -> None:
         if connection.autocommit:
             raise RepositoryError("PostgreSQL 连接必须关闭 autocommit 以保证版本发布原子性")
+
+
+def _vector_literal(query_vector: Sequence[float]) -> str:
+    values = [float(value) for value in query_vector]
+    if not values:
+        raise ContractValidationError("查询向量不能为空")
+    try:
+        return json.dumps(values, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise ContractValidationError("查询向量必须是有限数值数组") from exc
+
+
+def _require_limit(limit: int) -> int:
+    if limit <= 0:
+        raise ContractValidationError("检索 limit 必须为正整数", details={"limit": limit})
+    return limit
+
+
+def _search_hit_from_row(row: tuple[object, ...]) -> SearchHit:
+    if len(row) != 8:
+        raise RepositoryError(
+            "PostgreSQL 检索结果列数不符合预期",
+            details={"expected_columns": 8, "actual_columns": len(row)},
+        )
+    try:
+        return SearchHit.model_validate(
+            {
+                "chunk_id": row[0],
+                "section_id": row[1],
+                "source_uri": row[2],
+                "version_id": row[3],
+                "raw_content": row[4],
+                "context_prefix": row[5],
+                "metadata": row[6],
+                "score": row[7],
+            }
+        )
+    except ValidationError as exc:
+        raise RepositoryError(
+            "PostgreSQL 检索结果不符合 SearchHit 契约",
+            details={"error": str(exc)},
+        ) from exc
 
 
 def _load_psycopg_connection_factory() -> ConnectionFactory:

@@ -1,11 +1,11 @@
 # RAG Pipeline Roadmap
 
-> 状态：M0–M5 已完成；下一步 M6 离线检索评测
+> 状态：M0–M6 已完成
 > 目标：构建一条可增量运行、可回归评测的离线 RAG 数据处理流水线，并以统一契约向在线 Go 检索服务提供 PostgreSQL 中的切片、向量、全文索引和元数据。
 
 ## 当前基线
 
-仓库目前是可运行的 Python 3.12 流水线：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似），DOCX 合并单元格按锚点去重、覆盖位置留空。M2 层级切片已落地：`chunkers/` 构建章节树、章节内递归下切并保留块内 15% 重叠、表格整表保护与超长表格按行拆分（重复表头并告警）、`[文档 > H1 > H2]` 上下文前缀、small-to-big 所需 metadata（`chunk_index`/`token_count`/`is_standalone`）以及器械/肌群/伤病禁忌标签；Token 计数支持启发式估算与本地 tokenizer。M3 指纹与只读增量计划已落地：`fingerprints.py` 统一计算 `doc_hash`/`chunk_hash`，`pipeline/delta.py` 的 `DeltaPlanner` 按当前文档生效版本输出 `unchanged`/`pending_embed`/`obsolete_ids`，CLI `ingest` 支持 `--dry-run`（及 `--json`）查看计划。M4 批量 Embedding 已落地：`clients/siliconflow.py` 对接硅基流动文本 `/v1/embeddings`，`pipeline/embedding.py` 负责批次、并发上限、429/5xx/传输重试、抖动退避、死信和模型/数量/index/维度/有限数值/float32 契约；CLI `ingest --embed` 可真实调用并输出完成/失败摘要或 JSON。默认模型 `BAAI/bge-m3`、1024 维，API Key 从 `SILICONFLOW_API_KEY`（兼容 `RAG_EMBEDDING_API_KEY`）读取。M5 已完成：`migrations/0001_m5_repository.sql` 定义 `docs/doc_versions/sections/chunks`、pgvector/tsvector 索引，`0002_active_chunks_view.sql` 提供当前生效切片的只读视图；`PostgresRepository`、`IngestPipeline` 与 CLI `--publish` 实现真实基线读取、单事务发布、未变化切片复制、旧版本停用、确定性版本 ID、幂等重放和过期基线拒绝；离线与真实 PostgreSQL/pgvector 集成测试已覆盖回滚、并发、淘汰和读取契约。下一步为 M6 离线检索评测。架构说明见 `docs/ARCHITECTURE.md`。
+仓库目前是可运行的 Python 3.12 流水线：M0 核心契约已按 `0.1.0` 版本化，包含解析、切片、增量计划、向量化、版本发布和评测用例模型，以及结构化错误类型与更新后的 `Protocol` 边界。M1 分层解析已落地：`parsers/` 支持 Markdown（含 YAML Frontmatter）/纯文本/PDF/DOCX 路由、PyMuPDF 与 python-docx 原生提取、RapidOCR 轻量 OCR，以及确定性二进制测试夹具；PDF 表格在原生路径与 OCR 路径上均还原为 Markdown 管道表（跨页拼接、合并单元格显式近似），DOCX 合并单元格按锚点去重、覆盖位置留空。M2 层级切片已落地：`chunkers/` 构建章节树、章节内递归下切并保留块内 15% 重叠、表格整表保护与超长表格按行拆分（重复表头并告警）、`[文档 > H1 > H2]` 上下文前缀、small-to-big 所需 metadata（`chunk_index`/`token_count`/`is_standalone`）以及器械/肌群/伤病禁忌标签；Token 计数支持启发式估算与本地 tokenizer。M3 指纹与只读增量计划已落地：`fingerprints.py` 统一计算 `doc_hash`/`chunk_hash`，`pipeline/delta.py` 的 `DeltaPlanner` 按当前文档生效版本输出 `unchanged`/`pending_embed`/`obsolete_ids`，CLI `ingest` 支持 `--dry-run`（及 `--json`）查看计划。M4 批量 Embedding 已落地：`clients/siliconflow.py` 对接硅基流动文本 `/v1/embeddings`，`pipeline/embedding.py` 负责批次、并发上限、429/5xx/传输重试、抖动退避、死信和模型/数量/index/维度/有限数值/float32 契约；CLI `ingest --embed` 可真实调用并输出完成/失败摘要或 JSON。默认模型 `BAAI/bge-m3`、1024 维，API Key 从 `SILICONFLOW_API_KEY`（兼容 `RAG_EMBEDDING_API_KEY`）读取。M5 已完成：`migrations/0001_m5_repository.sql` 定义 `docs/doc_versions/sections/chunks`、pgvector/tsvector 索引，`0002_active_chunks_view.sql` 提供当前生效切片的只读视图；`PostgresRepository`、`IngestPipeline` 与 CLI `--publish` 实现真实基线读取、单事务发布、未变化切片复制、旧版本停用、确定性版本 ID、幂等重放和过期基线拒绝；离线与真实 PostgreSQL/pgvector 集成测试已覆盖回滚、并发、淘汰和读取契约。M6 也已完成：`eval/golden.jsonl` 包含 36 条健身检索金标问题与 `eval/corpus/` 语料，`eval/` 模块实现 RRF 融合与 `EvalRunner`，CLI `eval` 基于 `active_chunks` 执行 pgvector 余弦 + `tsvector` 关键词混合检索，输出 Recall@K、MRR、分组指标与 Bad Case，并支持 `--min-recall`/`--min-mrr`/`--baseline` 非零退出码门禁；离线 fake 测试与真实 PostgreSQL 集成测试均已覆盖。架构说明见 `docs/ARCHITECTURE.md`。
 
 ## 路线图总览
 
@@ -17,7 +17,7 @@
 | M3 | 幂等与增量 Diff | 文档/切片指纹、与生效版本比对、增量计划 | 重跑零重复 Embedding、零无效写入 |
 | M4 | 批量向量化 | 批处理、并发限制、重试、死信队列、向量契约校验 | 限流/失败可恢复，坏响应不进入数据库 |
 | M5 | 事务入库与版本切换 | PostgreSQL/pgvector 表结构、原子 Upsert、版本发布、active_chunks 只读视图 | 失败整体回滚，在线读取不会看到半成品 |
-| M6 | 离线检索评测 | Golden Dataset、混合检索复现、指标报告与 Bad Case | 能够对解析/切片/模型调整做客观回归门禁 |
+| M6 | 离线检索评测 | 已完成：Golden Dataset、混合检索复现、指标报告、Bad Case 与门禁 | 能够对解析/切片/模型调整做客观回归门禁 |
 
 ## 目标流水线
 
@@ -136,6 +136,8 @@ ingest(source)
 - `RerankClient` 契约保留但首版评测不强行启用重排，只有基线证明混合检索需要且收益可量化时再加入。
 
 **验收标准**：不连真实 API/数据库的 fake 评测测试可手算验证 Recall/MRR；连接测试库的评测可复现运行 `uv run rag-pipeline eval` 并生成报告；Bad Case 能定位到具体切片和检索阶段；阈值判定在 CI 或本地门禁中有明确退出码。
+
+**当前实现（已完成）**：`eval/golden.jsonl` 维护 36 条带 `chunk_id`/`section_id`、`metadata_filters`、标签与题型的金标问题，配套 `eval/corpus/` 四份语料；`eval/dataset.py`、`eval/retrieval.py` 与 `eval/runner.py` 实现 JSONL 校验、RRF 融合（默认 `k=60`）和 `EvalRunner` 指标/Bad Case 输出；`PostgresRepository.vector_search`、`keyword_search` 与 `list_active_parser_infos` 通过 `active_chunks` 执行真实混合检索；CLI `eval` 输出可读摘要与 `EvalReport` JSON（默认 `eval/report.json`），支持 `--min-recall`、`--min-mrr`、`--baseline` 退化门禁与非零退出码。默认测试使用 fake 仓库与 fake Embedding Transport 手算验证 Recall/MRR、映射与门禁，`tests/test_postgres_integration.py` 覆盖真实 PostgreSQL/pgvector 端到端 `eval`。
 
 ## 目标 CLI 与质量门
 

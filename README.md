@@ -1,11 +1,10 @@
 # RAG Pipeline
 
-面向健身知识库的离线 RAG 数据摄取与评测流水线。当前已完成 M0 版本化契约、M1
-分层解析、M2 层级切片与打标、M3 核心增量 Diff（文档/切片指纹与只读 `DeltaPlanner`）
-以及 M4 批量 Embedding（硅基流动客户端、并发重试、死信和响应契约校验）。M5 也已完成：
-PostgreSQL/pgvector 迁移、`PostgresRepository` 原子发布、真实数据库集成测试和 CLI
-`--publish` 均已落地。CLI 的 `ingest` 支持单文件解析、切片、`--dry-run` 计划输出、
-`--embed` 仅向量化以及 `--publish` 向量化并原子发布；`eval` 仍是占位实现。
+面向健身知识库的离线 RAG 数据摄取与评测流水线。当前已完成 M0–M6：版本化契约、
+分层解析、层级切片与打标、增量 Diff、批量 Embedding、PostgreSQL/pgvector 原子发布，
+以及 M6 离线检索评测（Golden Dataset、混合检索 RRF 融合、Recall@K/MRR 报告、Bad Case
+与阈值/基线退出码门禁）。CLI 的 `ingest` 支持单文件解析、切片、`--dry-run` 计划输出、
+`--embed` 仅向量化以及 `--publish` 向量化并原子发布；`eval` 运行金标评测并输出报告。
 
 完整架构说明见 `docs/ARCHITECTURE.md`。
 
@@ -15,8 +14,8 @@ PostgreSQL/pgvector 迁移、`PostgresRepository` 原子发布、真实数据库
 rag-pipeline/
 ├── pyproject.toml
 ├── src/rag_pipeline/
-│   ├── cli.py             # ingest 解析+切片+dry-run/--embed/--publish / eval 占位
-│   ├── config.py          # RAG_ 设置（硅基流动密钥/批处理、切片参数与 tokenizer）
+│   ├── cli.py             # ingest 解析+切片+dry-run/--embed/--publish / eval 评测入口
+│   ├── config.py          # RAG_ 设置（Embedding、切片、tokenizer 与评测参数）
 │   ├── errors.py          # 稳定的错误分类与序列化
 │   ├── fingerprints.py    # doc_hash / chunk_hash 与 Embedding/Chunking 身份
 │   ├── schema.py          # 版本化摄取与评测契约
@@ -25,9 +24,10 @@ rag-pipeline/
 │   ├── pipeline/          # M3 DeltaPlanner + M4 EmbeddingBatcher + M5 IngestPipeline
 │   ├── strategies/        # Parser / Chunker / MetadataExtractor / TokenCounter 接口
 │   ├── clients/           # M4：硅基流动客户端、HTTP Transport 与向量校验
-│   └── repository/        # Repository 接口与 M5 PostgreSQL 原子发布实现
+│   ├── eval/              # M6：金标加载、RRF 融合与 EvalRunner 指标报告
+│   └── repository/        # Repository/SearchRepository 接口与 PostgreSQL 实现
 ├── migrations/            # M5 PostgreSQL/pgvector 迁移与 active_chunks 只读视图
-├── eval/                  # 评估数据格式说明
+├── eval/                  # M6 金标数据集、语料、格式说明与报告输出目录
 ├── docs/ARCHITECTURE.md   # 项目架构文件（随开发持续更新）
 ├── tests/fixtures/        # 离线解析样例说明与轻量文本样例
 ├── tests/fixture_builders.py # 确定性生成 PDF/DOCX 测例
@@ -52,6 +52,9 @@ uv run rag-pipeline ingest tests/fixtures/frontmatter.md --embed --json
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md --publish
 uv run rag-pipeline ingest tests/fixtures/frontmatter.md --publish --json
 uv run rag-pipeline eval
+uv run rag-pipeline eval --dataset eval/golden.jsonl --json --output /tmp/report.json
+uv run rag-pipeline eval --dataset eval/golden.jsonl --min-recall 0.8 --min-mrr 0.7
+uv run rag-pipeline eval --dataset eval/golden.jsonl --baseline eval/report.json
 uv run pytest
 # 需先安装 pgvector 并执行迁移
 for migration in migrations/*.sql; do
@@ -101,23 +104,27 @@ float，再统一成 float32，任一失败时 CLI 返回非零。密钥优先�
 切换；`--publish` 重跑同一内容为幂等 no-op。`--dry-run`、`--embed`、`--publish`、
 `--chunks` 的互斥规则见 CLI help。
 
-`eval` 仍只打印占位信息。切片默认 Token 上限 500、块内重叠 15%，可用
-`RAG_CHUNK_MAX_TOKENS`、`RAG_CHUNK_OVERLAP_RATIO` 调整；精确 Token 计数可按需安装
-`uv sync --extra tokenizer` 并用 `RAG_TOKENIZER_PATH` 指向本地 `tokenizer.json`。
+切片默认 Token 上限 500、块内重叠 15%，可用 `RAG_CHUNK_MAX_TOKENS`、
+`RAG_CHUNK_OVERLAP_RATIO` 调整；精确 Token 计数可按需安装 `uv sync --extra tokenizer`
+并用 `RAG_TOKENIZER_PATH` 指向本地 `tokenizer.json`。
 
 M5 的 `PostgresRepository` 通过 `postgres` 可选依赖加载 `psycopg`，默认安装不引入
 数据库驱动。发布以单文档版本为单位：Embedding 在事务外完成，事务内加文档级
 advisory lock、校验 `base_version_id`、写入新版本并复制未变化切片，再切换
 `docs.active_version_id`；失败整体回滚，旧版本仍可读。`0002_active_chunks_view.sql`
-提供 `active_chunks` 只读视图，在线服务可据此读取当前生效版本的内容、向量、全文索引
+提供 `active_chunks` 只读视图，`0003_cjk_keyword_search.sql` 为 `search_vector` 增加
+中文二元分词并重建 GIN 索引，在线服务可据此读取当前生效版本的内容、向量、全文索引
 列和标签 metadata。迁移要求 PostgreSQL 16 已安装 `pgvector` 扩展。
 
-## 下一步
+`eval` 用同一 Embedding 模型向量化问题，基于 `active_chunks` 执行 pgvector 余弦检索与
+`tsvector` 关键词检索，按 RRF（`k=60`）融合取 Top-5（可配置），输出 Recall@K、MRR、
+平均/p95 耗时、分组指标与 Bad Case。`eval/golden.jsonl` 当前包含 36 条金标问题，
+配套语料在 `eval/corpus/`；报告默认写入 `eval/report.json`，`--json` 输出完整
+`EvalReport`。`--min-recall`、`--min-mrr` 或 `--baseline` 门禁不满足时仍写报告并返回
+非零退出码。详细口径见 `eval/README.md`。
 
-当前契约版本为 `0.1.0`，M0–M5 已完成。下一步进入 M6：
+## 后续
 
-1. 在 `eval/` 建立 30–50 条金标检索问题与期望切片/Section。
-2. 实现 `EvalRunner`：复用 `BAAI/bge-m3` 向量化问题，基于 `active_chunks` 执行
-   pgvector 余弦检索、`tsvector` 关键词检索与 RRF 融合，输出 Recall@5、MRR 与 Bad Case。
-3. 继续用真实本地 `rag_sources/` 做增量发布与检索回归 smoke test，默认测试保持离线且
-   不依赖本机绝对路径。
+当前契约版本为 `0.1.0`，M0–M6 已完成。后续继续用真实本地 `rag_sources/` 做增量发布与
+检索回归 smoke test，并按基线结果调整金标数据集与回归阈值；默认测试保持离线且不依赖
+本机绝对路径。

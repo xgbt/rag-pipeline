@@ -15,12 +15,14 @@ from rag_pipeline.errors import (
     RepositoryError,
     VersionConflictError,
 )
-from rag_pipeline.repository import PostgresRepository, Repository
+from rag_pipeline.repository import PostgresRepository, Repository, SearchRepository
 from rag_pipeline.repository.postgres import VECTOR_DIMENSION
 from rag_pipeline.schema import (
     ActiveVersion,
     EmbeddingRecord,
+    ParserInfo,
     ReadyChunk,
+    SearchHit,
     VersionPublication,
 )
 from tests.factories import CHUNK_HASH, DOC_HASH, make_chunk_draft, make_parsed_document
@@ -178,6 +180,85 @@ def test_postgres_repository_satisfies_protocol() -> None:
     )
 
     assert isinstance(repository, Repository)
+    assert isinstance(repository, SearchRepository)
+
+
+def test_postgres_search_translates_vector_keyword_and_parser_queries() -> None:
+    hit_row = (
+        "chunk-1",
+        "section-2",
+        "docs/example.md",
+        "version-1",
+        "深蹲保持膝盖对齐",
+        "[Example > Squat]",
+        {"tags": ["squat"]},
+        0.75,
+    )
+    captured: list[tuple[str, object]] = []
+
+    def handler(query: str, params: object) -> QueryResult:
+        captured.append((query, params))
+        if "embedding <=>" in query:
+            return QueryResult(rows=[hit_row])
+        if "rag_search_tokens" in query:
+            return QueryResult(rows=[hit_row])
+        if "SELECT parser_info" in query:
+            return QueryResult(rows=[({"name": "markdown", "version": "1", "route": "native"},)])
+        raise AssertionError(f"unexpected SQL: {query}")
+
+    repository, connection = _repository(handler)
+
+    vector_hits = repository.vector_search(
+        [0.1, 0.2],
+        limit=5,
+        metadata_filters={"category": "strength"},
+    )
+    assert vector_hits == [
+        SearchHit(
+            chunk_id="chunk-1",
+            section_id="section-2",
+            source_uri="docs/example.md",
+            version_id="version-1",
+            raw_content="深蹲保持膝盖对齐",
+            context_prefix="[Example > Squat]",
+            metadata={"tags": ["squat"]},
+            score=0.75,
+        )
+    ]
+    assert "FROM active_chunks" in captured[0][0]
+    assert captured[0][1] == (
+        "[0.1,0.2]",
+        '{"category":"strength"}',
+        "[0.1,0.2]",
+        5,
+    )
+
+    keyword_hits = repository.keyword_search("深蹲", limit=3, metadata_filters=None)
+    assert [hit.chunk_id for hit in keyword_hits] == ["chunk-1"]
+    assert "rag_search_tokens" in captured[1][0]
+    assert "regexp_split_to_table" in captured[1][0]
+    assert "to_tsquery" in captured[1][0]
+    assert captured[1][1] == ("深蹲", "{}", 3)
+
+    parser_infos = repository.list_active_parser_infos()
+    assert parser_infos == [ParserInfo(name="markdown", version="1", route="native")]
+
+    assert repository.keyword_search("   ", limit=3) == []
+    assert len(connection.calls) == 3
+
+
+def test_postgres_search_rejects_bad_rows_and_invalid_limits() -> None:
+    repository, _ = _repository(_routes([("embedding <=>", QueryResult(rows=[("only-one",)]))]))
+    with pytest.raises(RepositoryError, match="列数不符合预期"):
+        repository.vector_search([0.1], limit=5)
+
+    repository, _ = _repository(_routes([]))
+    with pytest.raises(ContractValidationError, match="查询向量不能为空"):
+        repository.vector_search([], limit=5)
+    with pytest.raises(ContractValidationError, match="limit"):
+        repository.vector_search([0.1], limit=0)
+    with pytest.raises(ContractValidationError, match="有限数值"):
+        repository.vector_search([float("nan")], limit=5)
 
 
 def test_get_active_version_reconstructs_chunk_identities() -> None:
@@ -470,6 +551,24 @@ def test_migration_contains_versioned_schema_and_indexes() -> None:
         "USING hnsw (embedding vector_cosine_ops)",
         "PRIMARY KEY (source_uri, version_id, chunk_id)",
         "doc_versions_one_active_idx",
+    ):
+        assert fragment in sql
+
+
+def test_cjk_keyword_search_migration_tokens_chinese_and_rebuilds_index() -> None:
+    sql = (Path(__file__).parents[1] / "migrations" / "0003_cjk_keyword_search.sql").read_text(
+        encoding="utf-8"
+    )
+
+    for fragment in (
+        "CREATE OR REPLACE FUNCTION rag_search_tokens",
+        "[A-Za-z0-9_]+|[一-龥]+",
+        "rag_search_tokens(coalesce(context_prefix, '') || ' ' || raw_content)",
+        "DROP VIEW active_chunks",
+        "ALTER TABLE chunks DROP COLUMN search_vector",
+        "ADD COLUMN search_vector TSVECTOR",
+        "USING GIN (search_vector)",
+        "CREATE VIEW active_chunks",
     ):
         assert fragment in sql
 

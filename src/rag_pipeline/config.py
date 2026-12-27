@@ -39,3 +39,9 @@ class Settings(BaseSettings):
     chunk_max_tokens: int = 500
     chunk_overlap_ratio: float = 0.15
     tokenizer_path: str | None = None
+    eval_top_k: int = Field(default=5, gt=0)
+    eval_candidate_limit: int = Field(default=20, gt=0)
+    eval_rrf_k: int = Field(default=60, gt=0)
+    eval_report_path: str = Field(default="eval/report.json", min_length=1)
+    eval_min_recall: float | None = Field(default=None, ge=0.0, le=1.0)
+    eval_min_mrr: float | None = Field(default=None, ge=0.0, le=1.0)

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
+from pathlib import Path
 from typing import Annotated, Literal
 
 import typer
@@ -17,7 +19,8 @@ from rag_pipeline.chunkers import (
 )
 from rag_pipeline.clients import SiliconFlowEmbeddingClient
 from rag_pipeline.config import Settings
-from rag_pipeline.errors import ContractValidationError, RagPipelineError
+from rag_pipeline.errors import ContractValidationError, ParseFailedError, RagPipelineError
+from rag_pipeline.eval import EvalRunner, load_golden_cases
 from rag_pipeline.fingerprints import EmbeddingSignature
 from rag_pipeline.parsers import FileParser, load_doc
 from rag_pipeline.pipeline import (
@@ -28,7 +31,13 @@ from rag_pipeline.pipeline import (
     is_current_document,
 )
 from rag_pipeline.repository import PostgresRepository
-from rag_pipeline.schema import SCHEMA_VERSION, DeltaPlan, VersionPublication
+from rag_pipeline.schema import (
+    SCHEMA_VERSION,
+    DeltaPlan,
+    EvalReport,
+    ParserInfo,
+    VersionPublication,
+)
 
 app = typer.Typer(no_args_is_help=True, help="离线 RAG 流水线命令行骨架。")
 
@@ -38,10 +47,7 @@ def _create_repository(settings: Settings) -> PostgresRepository:
     return PostgresRepository(settings.database_url)
 
 
-def _run_embedding(settings: Settings, delta_plan: DeltaPlan) -> EmbeddingBatchResult:
-    if not delta_plan.pending_embed:
-        return EmbeddingBatchResult(ready_chunks=(), failures=())
-
+def _require_embedding_api_key(settings: Settings) -> str:
     api_key = (
         settings.embedding_api_key.get_secret_value()
         if settings.embedding_api_key is not None
@@ -55,13 +61,23 @@ def _run_embedding(settings: Settings, delta_plan: DeltaPlan) -> EmbeddingBatchR
                 "alternative_env": "RAG_EMBEDDING_API_KEY",
             },
         )
+    return api_key
 
-    client = SiliconFlowEmbeddingClient(
+
+def _create_embedding_client(settings: Settings, api_key: str) -> SiliconFlowEmbeddingClient:
+    return SiliconFlowEmbeddingClient(
         base_url=settings.embedding_api_base_url,
         api_key=api_key,
         model_name=settings.embedding_model_name,
         timeout_seconds=settings.embedding_timeout_seconds,
     )
+
+
+def _run_embedding(settings: Settings, delta_plan: DeltaPlan) -> EmbeddingBatchResult:
+    if not delta_plan.pending_embed:
+        return EmbeddingBatchResult(ready_chunks=(), failures=())
+
+    client = _create_embedding_client(settings, _require_embedding_api_key(settings))
     batcher = EmbeddingBatcher(
         client=client,
         model_name=settings.embedding_model_name,
@@ -335,10 +351,211 @@ def ingest(
 
 @app.command("eval")
 def eval_command(
-    dataset: Annotated[str, typer.Argument(help="评测数据集路径。")] = "eval/golden.jsonl",
+    dataset_argument: Annotated[
+        str | None,
+        typer.Argument(
+            help="评测数据集路径（也可用 --dataset 指定）。",
+            show_default=False,
+        ),
+    ] = None,
+    dataset_option: Annotated[
+        str | None,
+        typer.Option("--dataset", help="评测数据集路径，默认 eval/golden.jsonl。"),
+    ] = None,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="输出完整 EvalReport JSON。"),
+    ] = False,
+    output: Annotated[
+        str | None,
+        typer.Option("--output", help="结构化报告输出路径，默认读取 RAG_EVAL_REPORT_PATH。"),
+    ] = None,
+    min_recall: Annotated[
+        float | None,
+        typer.Option("--min-recall", help="Recall@K 最低阈值（0-1），低于阈值返回非零退出码。"),
+    ] = None,
+    min_mrr: Annotated[
+        float | None,
+        typer.Option("--min-mrr", help="MRR 最低阈值（0-1），低于阈值返回非零退出码。"),
+    ] = None,
+    baseline: Annotated[
+        str | None,
+        typer.Option("--baseline", help="基线 EvalReport JSON，核心指标下降时返回非零退出码。"),
+    ] = None,
 ) -> None:
-    """评测命令占位实现。"""
-    typer.echo(f"[todo] eval: {dataset}")
+    """用 Golden Dataset 执行混合检索离线评测并输出结构化报告与摘要。"""
+    if (
+        dataset_argument is not None
+        and dataset_option is not None
+        and dataset_argument != dataset_option
+    ):
+        raise typer.BadParameter("位置参数与 --dataset 不能同时指定不同路径")
+    dataset = dataset_option or dataset_argument or "eval/golden.jsonl"
+
+    try:
+        settings = Settings()
+        cases = load_golden_cases(dataset)
+        repository = _create_repository(settings)
+        token_counter = build_token_counter(settings.tokenizer_path)
+        chunk_config = ChunkConfig(
+            max_tokens=settings.chunk_max_tokens,
+            overlap_ratio=settings.chunk_overlap_ratio,
+        )
+        chunking_signature = chunk_config.fingerprint(token_counter_signature(token_counter))
+        embedding_signature = EmbeddingSignature(
+            model_name=settings.embedding_model_name,
+            dimension=settings.embedding_dimension,
+            vector_version=settings.embedding_vector_version,
+        )
+        parser_versions = [
+            _parser_version_label(info) for info in repository.list_active_parser_infos()
+        ]
+        baseline_report = _load_baseline_report(baseline) if baseline is not None else None
+        runner = EvalRunner(
+            repository=repository,
+            embed_questions=lambda questions: _embed_question_texts(settings, questions),
+            embedding_signature=embedding_signature,
+            chunking_signature=chunking_signature,
+            code_version=__version__,
+            parser_versions=parser_versions,
+            top_k=settings.eval_top_k,
+            candidate_limit=settings.eval_candidate_limit,
+            rrf_k=settings.eval_rrf_k,
+        )
+        report = runner.run(cases)
+        threshold_recall = min_recall if min_recall is not None else settings.eval_min_recall
+        threshold_mrr = min_mrr if min_mrr is not None else settings.eval_min_mrr
+        gate_failures = _eval_gate_failures(
+            report,
+            threshold_recall=threshold_recall,
+            threshold_mrr=threshold_mrr,
+            baseline_report=baseline_report,
+        )
+        report_path = _write_eval_report(report, output or settings.eval_report_path)
+        if json_output:
+            typer.echo(report.model_dump_json(indent=2))
+        else:
+            _write_eval_summary(report, dataset_path=dataset, report_path=report_path)
+        if gate_failures:
+            for failure in gate_failures:
+                typer.echo(f"评测门禁失败: {failure}", err=True)
+            raise typer.Exit(code=1)
+    except RagPipelineError as exc:
+        typer.echo(json.dumps(exc.to_dict(), ensure_ascii=False), err=True)
+        raise typer.Exit(code=1) from exc
+
+
+def _embed_question_texts(settings: Settings, questions: Sequence[str]) -> list[list[float]]:
+    question_list = list(questions)
+    client = _create_embedding_client(settings, _require_embedding_api_key(settings))
+    return [
+        vector
+        for start in range(0, len(question_list), settings.embedding_batch_size)
+        for vector in client.embed(question_list[start : start + settings.embedding_batch_size])
+    ]
+
+
+def _parser_version_label(parser_info: ParserInfo) -> str:
+    version = parser_info.version or "unversioned"
+    label = f"{parser_info.name}@{version}/{parser_info.route}"
+    if parser_info.fallback_reason:
+        label = f"{label}({parser_info.fallback_reason})"
+    return label
+
+
+def _load_baseline_report(path: str) -> EvalReport:
+    baseline_path = Path(path)
+    try:
+        payload = baseline_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ParseFailedError(
+            "无法读取评测基线报告",
+            details={"path": str(baseline_path), "error": str(exc)},
+        ) from exc
+    try:
+        return EvalReport.model_validate_json(payload)
+    except ValueError as exc:
+        raise ContractValidationError(
+            "评测基线报告不符合 EvalReport 契约",
+            details={"path": str(baseline_path), "error": str(exc)},
+        ) from exc
+
+
+def _eval_gate_failures(
+    report: EvalReport,
+    *,
+    threshold_recall: float | None,
+    threshold_mrr: float | None,
+    baseline_report: EvalReport | None,
+) -> list[str]:
+    failures: list[str] = []
+    if threshold_recall is not None and report.recall_at_k < threshold_recall:
+        failures.append(
+            f"Recall@{report.top_k} {report.recall_at_k:.4f} 低于阈值 {threshold_recall:.4f}"
+        )
+    if threshold_mrr is not None and report.mrr < threshold_mrr:
+        failures.append(f"MRR {report.mrr:.4f} 低于阈值 {threshold_mrr:.4f}")
+    if baseline_report is not None:
+        if report.recall_at_k + 1e-12 < baseline_report.recall_at_k:
+            failures.append(
+                f"Recall@{report.top_k} {report.recall_at_k:.4f} "
+                f"低于基线 {baseline_report.recall_at_k:.4f}"
+            )
+        if report.mrr + 1e-12 < baseline_report.mrr:
+            failures.append(f"MRR {report.mrr:.4f} 低于基线 {baseline_report.mrr:.4f}")
+    return failures
+
+
+def _write_eval_report(report: EvalReport, output_path: str | Path) -> Path:
+    path = Path(output_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def _write_eval_summary(report: EvalReport, *, dataset_path: str, report_path: Path) -> None:
+    typer.echo(f"数据集: {dataset_path}（{report.case_count} 条）")
+    typer.echo(f"数据集版本: {', '.join(report.dataset_versions)}")
+    typer.echo(f"代码版本: {report.code_version}")
+    typer.echo(
+        f"模型: {report.embedding_model_name}（{report.embedding_dimension} 维，"
+        f"{report.embedding_vector_version}）"
+    )
+    parser_versions = ", ".join(report.parser_versions) if report.parser_versions else "无"
+    typer.echo(f"解析器: {parser_versions}")
+    typer.echo(
+        f"切片参数: max_tokens={report.chunk_max_tokens}, "
+        f"overlap_ratio={report.chunk_overlap_ratio}, tokenizer={report.tokenizer_signature}"
+    )
+    typer.echo(f"检索: Top-{report.top_k}, 候选 {report.candidate_limit}, RRF k={report.rrf_k}")
+    typer.echo(f"Recall@{report.top_k}: {report.recall_at_k:.4f}")
+    typer.echo(f"MRR: {report.mrr:.4f}")
+    typer.echo(f"耗时: 平均 {report.avg_latency_ms:.2f}ms, p95 {report.p95_latency_ms:.2f}ms")
+    if report.groups:
+        typer.echo("分组指标:")
+        for key, metrics in report.groups.items():
+            typer.echo(
+                f"  {key}: n={metrics.case_count}, "
+                f"Recall@{report.top_k}={metrics.recall_at_k:.4f}, MRR={metrics.mrr:.4f}"
+            )
+    typer.echo(f"Bad Case: {len(report.bad_cases)} 条")
+    for case in report.bad_cases:
+        typer.echo(
+            f"  [{case.case_id}] {case.question} "
+            f"(Recall@{report.top_k}={case.recall_at_k:.4f}, RR={case.reciprocal_rank:.4f})"
+        )
+        typer.echo(
+            "    期望: "
+            f"chunks={case.expected_chunk_ids} sections={case.expected_section_ids} "
+            f"filters={json.dumps(case.metadata_filters, ensure_ascii=False)}"
+        )
+        for hit in case.hits:
+            typer.echo(
+                f"    #{hit.rank} {hit.chunk_id} "
+                f"vector_rank={hit.vector_rank} keyword_rank={hit.keyword_rank} "
+                f"fused={hit.fused_score:.4f} relevant={hit.relevant}"
+            )
+    typer.echo(f"报告: {report_path}")
 
 
 @app.command()

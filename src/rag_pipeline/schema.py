@@ -23,6 +23,8 @@ SCHEMA_VERSION: Final[SchemaVersion] = "0.1.0"
 Identifier = Annotated[str, Field(min_length=1)]
 NonEmptyText = Annotated[str, Field(min_length=1)]
 SHA256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+FiniteFloat = Annotated[float, Field(allow_inf_nan=False)]
+MetricScore = Annotated[float, Field(ge=0.0, le=1.0, allow_inf_nan=False)]
 
 
 class ContractModel(BaseModel):
@@ -327,6 +329,8 @@ class GoldenCase(ContractModel):
     expected_section_ids: list[Identifier] = Field(default_factory=list)
     metadata_filters: dict[str, JsonValue] = Field(default_factory=dict)
     dataset_version: Identifier
+    tags: list[Identifier] = Field(default_factory=list)
+    question_type: str = ""
     notes: str = ""
 
     @model_validator(mode="after")
@@ -337,4 +341,87 @@ class GoldenCase(ContractModel):
             raise ValueError("expected_chunk_ids must not contain duplicates")
         if len(self.expected_section_ids) != len(set(self.expected_section_ids)):
             raise ValueError("expected_section_ids must not contain duplicates")
+        if len(self.tags) != len(set(self.tags)):
+            raise ValueError("tags must not contain duplicates")
         return self
+
+
+class SearchHit(ContractModel):
+    """混合检索单路查询返回的候选切片。"""
+
+    chunk_id: Identifier
+    section_id: Identifier
+    source_uri: Identifier
+    version_id: Identifier
+    raw_content: NonEmptyText
+    context_prefix: str = ""
+    metadata: dict[str, JsonValue] = Field(default_factory=dict)
+    score: FiniteFloat
+
+
+class EvalHit(ContractModel):
+    """RRF 融合后进入 Top-K 的切片及其检索阶段信息。"""
+
+    rank: int = Field(ge=1)
+    chunk_id: Identifier
+    section_id: Identifier
+    source_uri: Identifier
+    fused_score: FiniteFloat
+    vector_rank: int | None = Field(default=None, ge=1)
+    vector_score: FiniteFloat | None = None
+    keyword_rank: int | None = Field(default=None, ge=1)
+    keyword_score: FiniteFloat | None = None
+    relevant: bool
+    content_excerpt: str = ""
+
+
+class EvalCaseResult(ContractModel):
+    """单条评测用例的指标与 Top-K 命中详情。"""
+
+    case_id: Identifier
+    question: NonEmptyText
+    expected_chunk_ids: list[Identifier] = Field(default_factory=list)
+    expected_section_ids: list[Identifier] = Field(default_factory=list)
+    metadata_filters: dict[str, JsonValue] = Field(default_factory=dict)
+    dataset_version: Identifier
+    tags: list[Identifier] = Field(default_factory=list)
+    question_type: str = ""
+    recall_at_k: MetricScore
+    reciprocal_rank: MetricScore
+    relevant_rank: int | None = Field(default=None, ge=1)
+    latency_ms: FiniteFloat = Field(ge=0.0)
+    hits: list[EvalHit] = Field(default_factory=list)
+
+
+class EvalGroupMetrics(ContractModel):
+    """按标签或题型切片的聚合指标。"""
+
+    case_count: int = Field(gt=0)
+    recall_at_k: MetricScore
+    mrr: MetricScore
+    avg_latency_ms: FiniteFloat = Field(ge=0.0)
+
+
+class EvalReport(ContractModel):
+    """离线检索评测的结构化报告，包含配置版本、指标、分组与 Bad Case。"""
+
+    code_version: Identifier
+    dataset_versions: list[Identifier] = Field(min_length=1)
+    case_count: int = Field(gt=0)
+    top_k: int = Field(gt=0)
+    candidate_limit: int = Field(gt=0)
+    rrf_k: int = Field(gt=0)
+    embedding_model_name: Identifier
+    embedding_dimension: int = Field(gt=0)
+    embedding_vector_version: Identifier
+    chunk_max_tokens: int = Field(gt=0)
+    chunk_overlap_ratio: FiniteFloat = Field(ge=0.0, lt=1.0)
+    tokenizer_signature: Identifier
+    parser_versions: list[str] = Field(default_factory=list)
+    recall_at_k: MetricScore
+    mrr: MetricScore
+    avg_latency_ms: FiniteFloat = Field(ge=0.0)
+    p95_latency_ms: FiniteFloat = Field(ge=0.0)
+    groups: dict[str, EvalGroupMetrics] = Field(default_factory=dict)
+    cases: list[EvalCaseResult] = Field(min_length=1)
+    bad_cases: list[EvalCaseResult] = Field(default_factory=list)

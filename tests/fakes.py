@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+
+from pydantic import JsonValue
 
 from rag_pipeline.parsers.ocr import _OCRItem
 from rag_pipeline.schema import (
@@ -12,6 +14,7 @@ from rag_pipeline.schema import (
     Doc,
     ParsedDocument,
     ParserInfo,
+    SearchHit,
     VersionPublication,
 )
 
@@ -131,3 +134,55 @@ class InMemoryRepository:
             doc_hash=publication.doc_hash,
             chunks=list(identities.values()),
         )
+
+
+@dataclass(slots=True)
+class FakeSearchRepository:
+    """按调用顺序返回预设向量/关键词候选的检索仓库替身。"""
+
+    vector_results: list[list[SearchHit]] = field(default_factory=list)
+    keyword_results: list[list[SearchHit]] = field(default_factory=list)
+    parser_infos: list[ParserInfo] = field(default_factory=list)
+    vector_calls: list[dict[str, object]] = field(default_factory=list)
+    keyword_calls: list[dict[str, object]] = field(default_factory=list)
+
+    def vector_search(
+        self,
+        query_vector: Sequence[float],
+        *,
+        limit: int,
+        metadata_filters: Mapping[str, JsonValue] | None = None,
+    ) -> list[SearchHit]:
+        index = len(self.vector_calls)
+        self.vector_calls.append(
+            {
+                "query_vector": list(query_vector),
+                "limit": limit,
+                "metadata_filters": (
+                    dict(metadata_filters) if metadata_filters is not None else None
+                ),
+            }
+        )
+        return self.vector_results[index] if index < len(self.vector_results) else []
+
+    def keyword_search(
+        self,
+        query_text: str,
+        *,
+        limit: int,
+        metadata_filters: Mapping[str, JsonValue] | None = None,
+    ) -> list[SearchHit]:
+        index = len(self.keyword_calls)
+        self.keyword_calls.append(
+            {
+                "query_text": query_text,
+                "limit": limit,
+                "metadata_filters": (
+                    dict(metadata_filters) if metadata_filters is not None else None
+                ),
+            }
+        )
+        return self.keyword_results[index] if index < len(self.keyword_results) else []
+
+    def list_active_parser_infos(self) -> list[ParserInfo]:
+        return list(self.parser_infos)

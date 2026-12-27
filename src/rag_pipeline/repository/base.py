@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Protocol, runtime_checkable
 
-from rag_pipeline.schema import ActiveVersion, VersionPublication
+from pydantic import JsonValue
+
+from rag_pipeline.schema import ActiveVersion, ParserInfo, SearchHit, VersionPublication
 
 
 @runtime_checkable
@@ -18,4 +21,33 @@ class Repository(Protocol):
 
         发布过程中任一步失败时，实现必须回滚全部写入。
         """
+        ...
+
+
+@runtime_checkable
+class SearchRepository(Protocol):
+    """M6 检索评测依赖的只读查询边界，数据来源为 active_chunks 视图。"""
+
+    def vector_search(
+        self,
+        query_vector: Sequence[float],
+        *,
+        limit: int,
+        metadata_filters: Mapping[str, JsonValue] | None = None,
+    ) -> list[SearchHit]:
+        """按 pgvector 余弦相似度返回候选切片。"""
+        ...
+
+    def keyword_search(
+        self,
+        query_text: str,
+        *,
+        limit: int,
+        metadata_filters: Mapping[str, JsonValue] | None = None,
+    ) -> list[SearchHit]:
+        """按 tsvector 关键词相关度返回候选切片。"""
+        ...
+
+    def list_active_parser_infos(self) -> list[ParserInfo]:
+        """返回当前生效文档版本去重后的解析器身份。"""
         ...

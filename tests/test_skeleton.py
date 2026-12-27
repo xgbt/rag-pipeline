@@ -16,13 +16,14 @@ def test_cli_help_lists_commands() -> None:
     assert "eval" in result.output
 
 
-def test_cli_eval_command_is_runnable_placeholder() -> None:
-    runner = CliRunner()
+def test_cli_eval_help_lists_gate_options() -> None:
+    result = CliRunner().invoke(app, ["eval", "--help"])
 
-    eval_result = runner.invoke(app, ["eval"])
-
-    assert eval_result.exit_code == 0
-    assert "[todo] eval: eval/golden.jsonl" in eval_result.output
+    assert result.exit_code == 0
+    assert "--min-recall" in result.output
+    assert "--min-mrr" in result.output
+    assert "--baseline" in result.output
+    assert "--output" in result.output
 
 
 def test_contracts_and_settings_import_cleanly() -> None:
@@ -44,6 +45,12 @@ def test_contracts_and_settings_import_cleanly() -> None:
     assert settings.embedding_batch_size == 32
     assert settings.embedding_max_concurrency == 3
     assert settings.embedding_max_retries == 3
+    assert settings.eval_top_k == 5
+    assert settings.eval_candidate_limit == 20
+    assert settings.eval_rrf_k == 60
+    assert settings.eval_report_path == "eval/report.json"
+    assert settings.eval_min_recall is None
+    assert settings.eval_min_mrr is None
 
 
 @pytest.mark.parametrize(

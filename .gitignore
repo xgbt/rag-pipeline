@@ -42,5 +42,8 @@ Thumbs.db
 # Embedding 失败死信
 dead_letter.jsonl
 
+# M6 评测报告默认输出
+eval/report.json
+
 # 本地人工 smoke test 语料（不提交受限全文或大体积二进制文件）
 rag_sources/
