@@ -1,6 +1,6 @@
 # RAG Pipeline 架构
 
-> 状态：随开发持续演进。当前已完成 M0 契约基线、M1 分层解析、M2 层级切片与 M3 核心增量 Diff（文档/切片指纹与只读 DeltaPlanner）；M3 的 PostgreSQL 基线读取随 M5 接入，M4–M6 尚未实现。
+> 状态：随开发持续演进。当前已完成 M0 契约基线、M1 分层解析、M2 层级切片、M3 核心增量 Diff 与 M4 批量 Embedding（硅基流动客户端、并发重试、死信和响应契约护栏）；M3 的真实 PostgreSQL 基线读取随 M5 接入，M5–M6 尚未实现。
 > 本文档是仓库内的架构事实来源，每次新增模块、契约或里程碑进展时同步更新。
 
 ## 1. 系统目标与边界
@@ -18,9 +18,9 @@
 src/rag_pipeline/
 ├── schema.py            # 版本化数据契约（唯一事实来源）
 ├── errors.py            # 稳定错误分类与 JSON 安全上下文
-├── config.py            # RAG_ 前缀设置（数据库、Embedding 身份、切片参数与 tokenizer 路径）
+├── config.py            # RAG_ 设置（Embedding 地址/密钥/批处理参数、切片参数与 tokenizer）
 ├── fingerprints.py      # doc_hash / chunk_hash 与 Embedding/Chunking 身份
-├── cli.py               # Typer 命令入口（ingest 解析+切片+dry-run，eval 占位，version）
+├── cli.py               # Typer 命令入口（ingest 解析+切片+dry-run/--embed，eval 占位）
 ├── parsers/             # M1：读取文件、探针路由与分层解析
 │   ├── common.py        # 文本规范化、来源解析、分页组装、表格渲染与 OCR 回退包装
 │   ├── loading.py       # 本地文件 -> Doc
@@ -37,10 +37,16 @@ src/rag_pipeline/
 │   ├── data/fitness-tags.json # 标签词典（version + categories）
 │   └── tokens.py        # TokenCounter：启发式估算 / 本地 tokenizer
 ├── strategies/          # Parser/Chunker/MetadataExtractor/TokenCounter Protocol
-├── pipeline/            # 编排层：DeltaPlanner 已实现，IngestPipeline 仍为占位
+├── pipeline/            # 编排层：DeltaPlanner 与 EmbeddingBatcher 已实现，IngestPipeline 仍为占位
 │   ├── delta.py         # 当前文档生效版本只读比对与 DeltaPlan
+│   ├── embedding.py     # 批量并发、重试、死信、向量契约与 ReadyChunk 产出
 │   └── ingest.py        # 完整摄取编排占位
-├── clients/             # EmbeddingClient/RerankClient Protocol
+├── clients/             # 外部服务边界与硅基流动实现
+│   ├── base.py          # EmbeddingClient / RerankClient Protocol
+│   ├── http.py          # HttpTransport Protocol 与零依赖 urllib 实现
+│   ├── siliconflow.py   # /v1/embeddings 文本请求、响应模型/维度校验
+│   ├── vectors.py       # 有限数值校验与 float32 归一化
+│   └── errors.py        # 可重试/契约错误分类
 └── repository/          # Repository Protocol（PostgreSQL 实现延后）
 
 tests/
@@ -89,9 +95,16 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
                                            │
                                            ▼
                  DeltaPlan（unchanged / pending_embed / obsolete_ids）
+                        │
+                        ▼（仅 pending_embed）
+                EmbeddingBatcher
+      ┌─────────────────┴─────────────────┐
+      ▼                                   ▼
+ ReadyChunk[]                        failures -> dead_letter.jsonl
+（float32 + 模型/维度契约）        （无原文、无密钥）
 ```
 
-后续里程碑在此之上串联 `EmbeddingBatcher -> Repository`，
+后续 M5 在此之上接入 `Repository` 发布事务，
 并由 `EvalRunner` 复用同一套检索与评测契约。
 
 ## 4. M1 分层解析设计
@@ -102,9 +115,10 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 - 无扩展名时才回退 `media_type`；已知扩展名与 `media_type` 冲突时以扩展名为准。
 - 不支持的扩展名或媒体类型显式抛出 `UnsupportedInputError`，不做静默降级。
 - DOCX 只进入 DOCX 解析分支，禁止误走 PDF 解析。
-- CLI `rag-pipeline ingest <单个文件> [--json] [--chunks] [--dry-run]` 走
+- CLI `rag-pipeline ingest <单个文件> [--json] [--chunks] [--dry-run] [--embed]` 走
   `load_doc -> FileParser -> HierarchicalChunker.chunk_document`，输出解析/切片摘要、
-  含 `sections` 的完整 `ParsedDocument` JSON、`ChunkDraft` JSON 列表，或只读 `DeltaPlan`；
+  含 `sections` 的完整 `ParsedDocument` JSON、`ChunkDraft` JSON 列表、只读 `DeltaPlan`，
+  或调用 `--embed` 输出 Embedding 结果；
   PDF 表格探测会屏蔽 PyMuPDF 首次调用写入 stdout 的提示，保证 `--json` 的 stdout 只包含
   JSON。完整摄取流程与 `eval` 尚未接入；另有 `version` 子命令输出版本号。
 
@@ -282,7 +296,48 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   `pending_embed`。重复导入复用与增量淘汰语义由 `DeltaPlanner` 注入
   `Repository`/`ActiveVersion` 的离线测试覆盖，M5 替换为真实只读查询后即可端到端生效。
 
-## 7. 契约与输出约定
+## 7. M4 批量向量化与契约护栏（`clients/` / `pipeline/embedding.py`）
+
+### 7.1 硅基流动文本 Embedding 客户端
+
+- 默认端点为 `https://api.siliconflow.cn/v1/embeddings`，默认模型
+  `BAAI/bge-m3`、维度 `1024`；全部可通过 `RAG_EMBEDDING_API_BASE_URL`、
+  `RAG_EMBEDDING_MODEL_NAME`、`RAG_EMBEDDING_DIMENSION` 覆盖。流水线发送的是
+  `input: [text, ...]` 文本切片，不使用图片多模态样例中的 `{"image": ...}` 结构。
+- API Key 优先从 `SILICONFLOW_API_KEY` 读取，兼容 `RAG_EMBEDDING_API_KEY`；Settings
+  使用 `SecretStr`，错误、日志、死信和 CLI 输出都不回显密钥。密钥环境配置不进入仓库。
+- 请求使用标准 `Authorization: Bearer ...` 与 `Content-Type: application/json`；
+  不新增 HTTP 第三方依赖，`UrllibHttpTransport` 通过可注入的 `HttpTransport` Protocol
+  与测试 Mock Transport 隔离。
+- 响应必须满足：`model` 等于配置；`data` 数量等于请求数量；每个 `index` 唯一且在范围内；
+  每条向量长度等于配置维度；所有值为有限数值；最终统一为 float32 可表示值。任何一项
+  失败都抛出不可重试的 `contract_error`，不截断、不补零、不静默降级。
+
+### 7.2 `EmbeddingBatcher`
+
+- 只接收 `DeltaPlan.pending_embed`；按 `RAG_EMBEDDING_BATCH_SIZE`（默认 32）切批，
+  用 `ThreadPoolExecutor` 限制最大并发（默认 3），保持输出切片顺序与输入一致。
+- 仅对 429、5xx、超时/网络传输错误重试；4xx 参数/鉴权错误与响应契约错误不重试。
+  默认最多重试 3 次，退避基数为 1 秒，按 1s→2s→4s 指数增长并加入 20% 正向抖动。
+- 重试耗尽或不可重试失败时，该批次每个切片写入 `dead_letter.jsonl`（可由
+  `RAG_EMBEDDING_DEAD_LETTER_PATH` 调整），字段包括 `source_uri`、`chunk_id`、
+  `chunk_hash`、`attempts`、`error_type`、`message`、`retryable` 与 `details`；不含
+  `embedding_text`、`raw_content` 或任何密钥。其他批次继续执行，结果以
+  `EmbeddingBatchResult.complete == False` 标记，为 M5 的文档整体发布门禁提供依据。
+- 成功切片产出 `ReadyChunk`：`draft` 与 `EmbeddingRecord` 的 `chunk_id`/`chunk_hash`
+  必须一致，向量符合配置模型和维度。
+
+### 7.3 CLI 与配置
+
+- `ingest --embed` 在解析、切片、生成 `DeltaPlan` 后只对 `pending_embed` 调用 API；
+  输出完成/失败计数，任一失败返回非零退出码。`--embed --json` 输出包含
+  `ready_chunks` 与 `failures` 的结构化结果。
+- `--embed` 与只读 `--dry-run`、输出型 `--chunks` 互斥；`--embed` 不写数据库，不执行
+  版本发布。缺少 API Key 时返回结构化 `validation_failed` 错误。
+- `.env.example` 提供非敏感默认配置；真实 `SILICONFLOW_API_KEY` 只放用户环境或未提交
+  `.env`。本机已验证 `BAAI/bge-m3` 返回 1024 维、2 切片真实调用零失败。
+
+## 8. 契约与输出约定
 
 - 所有解析器返回同一 `ParsedDocument` 契约；`ContractModel` 固定 `schema_version`
   为 `0.1.0`，并采用不可变、严格校验、JSON 安全的模型配置。
@@ -311,7 +366,7 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   `empty_pages`、`page_count`（经 `PDFParser` 时附带 `probe`）。
 - 所有 `metadata` 必须是 JSON 安全值；禁止把驱动对象、Path 或二进制内容写入契约。
 
-## 8. 测试与真实数据
+## 9. 测试与真实数据
 
 - 离线单测不依赖外网、OCR 模型或真实数据库；PDF/DOCX 夹具由
   `tests/fixture_builders.py` 确定性生成，覆盖简单 PDF、空白封面、扫描 PDF、跨页复杂
@@ -330,12 +385,16 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
   `DeltaPlanner` 的无基线、全量复用、单段变更、章节删除、同 ID 改 metadata、模型/维度/
   向量版本失效、跨文档拒绝、重复 ID 拒绝和只读 Repository；CLI 测试覆盖摘要与 JSON
   `--dry-run`。
+- M4 测试通过 Mock Transport 覆盖硅基流动请求格式、模型/数量/index/维度/NaN 契约、
+  float32 归一化、429/5xx/传输重试分类、并发上限、批大小、指数退避与抖动、死信内容、
+  非重试错误、单批失败不阻断其他批次、可控 Retry 模拟、CLI `--embed` 成功/失败/缺密钥/
+  JSON 输出；真实硅基流动 smoke 仅作为人工执行，不进入默认单测。
 - 本地真实资料位于仓库外 `rag_sources/`，用 `probe_pdf`/`probe_docx` 和
   `FileParser` 做人工 smoke，不将其路径写入默认测试。
 - 质量门：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`、
   `uv run mypy`。
 
-## 9. 里程碑演进
+## 10. 里程碑演进
 
 | 里程碑 | 状态 | 主要落点 | 对架构文档的更新点 |
 | --- | --- | --- | --- |
@@ -343,14 +402,14 @@ load_doc(path) ──► Doc(source_uri, media_type, raw_content, metadata)
 | M1 分层解析 | 已完成 | `parsers/`（原生 + RapidOCR + 表格还原）、`tests/fixture_builders.py` | 本文档第 4 节 |
 | M2 层级切片与打标 | 已完成 | `chunkers/`（章节树、递归切片、表格保护、标签、Token 计数） | 本文档第 5 节 |
 | M3 幂等与增量 Diff | 核心已完成 | `fingerprints.py`、`pipeline/delta.py`、CLI `--dry-run`；PostgreSQL 基线读取随 M5 | 本文档第 6 节 |
-| M4 批量向量化 | 待开始 | `clients/` 真实客户端、批处理与死信 | 重试/并发/契约校验 |
+| M4 批量向量化 | 已完成 | `clients/siliconflow.py`、`pipeline/embedding.py`、CLI `--embed`、Mock Transport 测试 | 本文档第 7 节 |
 | M5 事务入库与版本切换 | 待开始 | `repository/` PostgreSQL 实现与迁移 | 表结构、事务边界、索引 |
 | M6 自动化检索评测 | 待开始 | `eval/`、`EvalRunner` | 指标、报告格式、回归门禁 |
 
-## 10. 维护规则
+## 11. 维护规则
 
 1. 新增模块、跨层依赖或公共契约时，同步更新本文档的目录树、数据流与职责说明。
-2. 每次里程碑推进时更新第 9 节状态，并记录新的配置项、错误分支与测试策略。
+2. 每次里程碑推进时更新第 10 节状态，并记录新的配置项、错误分支与测试策略。
 3. 代码注释与 docstring 统一使用中文；标识符、错误码、契约字段名保持英文。
 4. 新增外部依赖需说明必选/可选归属；可选重依赖必须懒加载，不阻塞离线测试。
 5. 不为测试提交大型或受版权限制的原始资料；优先使用确定性生成器或轻量替身。

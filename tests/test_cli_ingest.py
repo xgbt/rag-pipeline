@@ -25,7 +25,7 @@ def test_cli_ingest_prints_parse_summary() -> None:
     assert "页码映射: 0 段" in result.output
     assert "章节数: 4" in result.output
     assert "切片数: 2" in result.output
-    assert "使用 --dry-run 查看增量计划" in result.output
+    assert "可用 --dry-run 查看计划" in result.output
 
 
 def test_cli_ingest_json_output_matches_parsed_document() -> None:

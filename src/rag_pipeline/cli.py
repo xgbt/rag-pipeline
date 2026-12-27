@@ -15,13 +15,97 @@ from rag_pipeline.chunkers import (
     build_token_counter,
     token_counter_signature,
 )
+from rag_pipeline.clients import SiliconFlowEmbeddingClient
 from rag_pipeline.config import Settings
-from rag_pipeline.errors import RagPipelineError
+from rag_pipeline.errors import ContractValidationError, RagPipelineError
 from rag_pipeline.fingerprints import EmbeddingSignature
 from rag_pipeline.parsers import FileParser, load_doc
-from rag_pipeline.pipeline import DeltaPlanner
+from rag_pipeline.pipeline import DeltaPlanner, EmbeddingBatcher, EmbeddingBatchResult
+from rag_pipeline.schema import SCHEMA_VERSION, DeltaPlan
 
 app = typer.Typer(no_args_is_help=True, help="离线 RAG 流水线命令行骨架。")
+
+
+def _run_embedding(settings: Settings, delta_plan: DeltaPlan) -> EmbeddingBatchResult:
+    api_key = (
+        settings.embedding_api_key.get_secret_value()
+        if settings.embedding_api_key is not None
+        else ""
+    )
+    if not api_key.strip():
+        raise ContractValidationError(
+            "缺少硅基流动 Embedding API Key",
+            details={
+                "env": "SILICONFLOW_API_KEY",
+                "alternative_env": "RAG_EMBEDDING_API_KEY",
+            },
+        )
+
+    client = SiliconFlowEmbeddingClient(
+        base_url=settings.embedding_api_base_url,
+        api_key=api_key,
+        model_name=settings.embedding_model_name,
+        timeout_seconds=settings.embedding_timeout_seconds,
+    )
+    batcher = EmbeddingBatcher(
+        client=client,
+        model_name=settings.embedding_model_name,
+        dimension=settings.embedding_dimension,
+        batch_size=settings.embedding_batch_size,
+        max_concurrency=settings.embedding_max_concurrency,
+        max_retries=settings.embedding_max_retries,
+        retry_base_delay_seconds=settings.embedding_retry_base_delay_seconds,
+        dead_letter_path=settings.embedding_dead_letter_path,
+    )
+    return batcher.embed_chunks(
+        delta_plan.document.source_uri,
+        delta_plan.pending_embed,
+    )
+
+
+def _write_embedding_result(
+    settings: Settings,
+    delta_plan: DeltaPlan,
+    result: EmbeddingBatchResult,
+    *,
+    as_json: bool,
+) -> None:
+    if as_json:
+        payload = {
+            "schema_version": SCHEMA_VERSION,
+            "source_uri": delta_plan.document.source_uri,
+            "model_name": settings.embedding_model_name,
+            "dimension": settings.embedding_dimension,
+            "ready_chunks": [
+                ready_chunk.model_dump(mode="json") for ready_chunk in result.ready_chunks
+            ],
+            "failures": [failure.to_dict() for failure in result.failures],
+        }
+        typer.echo(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    typer.echo(f"来源: {delta_plan.document.source_uri}")
+    typer.echo(f"模型: {settings.embedding_model_name}")
+    typer.echo(f"向量维度: {settings.embedding_dimension}")
+    typer.echo(f"待向量化: {len(delta_plan.pending_embed)}")
+    typer.echo(f"已完成: {len(result.ready_chunks)}")
+    typer.echo(f"失败: {len(result.failures)}")
+    if result.failures:
+        typer.echo(f"死信文件: {settings.embedding_dead_letter_path}")
+
+
+def _write_delta_plan(delta_plan: DeltaPlan, *, as_json: bool) -> None:
+    if as_json:
+        typer.echo(delta_plan.model_dump_json(indent=2))
+        return
+
+    typer.echo(f"来源: {delta_plan.document.source_uri}")
+    typer.echo(f"文档指纹: {delta_plan.document.doc_hash}")
+    typer.echo(f"基线版本: {delta_plan.document.base_version_id or '无'}")
+    typer.echo(f"未变化: {len(delta_plan.unchanged)}")
+    typer.echo(f"待向量化: {len(delta_plan.pending_embed)}")
+    typer.echo(f"待淘汰: {len(delta_plan.obsolete_ids)}")
+    typer.echo("模式: dry-run（只读；PostgreSQL 基线随 M5 接入）")
 
 
 @app.command()
@@ -31,7 +115,10 @@ def ingest(
         bool,
         typer.Option(
             "--json",
-            help="普通模式输出 ParsedDocument JSON；--dry-run 时输出 DeltaPlan JSON。",
+            help=(
+                "输出 ParsedDocument（普通模式）、DeltaPlan（--dry-run）"
+                "或 Embedding 结果（--embed）JSON。"
+            ),
         ),
     ] = False,
     chunks_output: Annotated[
@@ -42,16 +129,21 @@ def ingest(
         bool,
         typer.Option("--dry-run", help="只解析、切片并生成 DeltaPlan，不向量化或写仓库。"),
     ] = False,
+    embed: Annotated[
+        bool,
+        typer.Option("--embed", help="调用硅基流动 Embedding API 批量向量化待处理切片。"),
+    ] = False,
 ) -> None:
-    """解析单个文档、生成章节树与切片，可按需输出只读 DeltaPlan。"""
+    """解析单个文档、切片，并按需生成 DeltaPlan 或调用 Embedding API。"""
     if dry_run and chunks_output:
         raise typer.BadParameter("--chunks 与 --dry-run 不能同时使用")
+    if embed and (dry_run or chunks_output):
+        raise typer.BadParameter("--embed 不能与 --dry-run 或 --chunks 同时使用")
 
     try:
         settings = Settings()
         parsed = FileParser().parse(load_doc(source))
         token_counter = build_token_counter(settings.tokenizer_path)
-        tokenizer_signature = token_counter_signature(token_counter)
         chunk_config = ChunkConfig(
             max_tokens=settings.chunk_max_tokens,
             overlap_ratio=settings.chunk_overlap_ratio,
@@ -61,38 +153,35 @@ def ingest(
             dimension=settings.embedding_dimension,
             vector_version=settings.embedding_vector_version,
         )
-        chunker = HierarchicalChunker(
+        outcome = HierarchicalChunker(
             token_counter=token_counter,
             config=chunk_config,
             metadata_extractor=FitnessTagExtractor(),
             embedding_signature=embedding_signature,
-        )
-        outcome = chunker.chunk_document(parsed)
-        delta_plan = None
-        if dry_run:
-            planner = DeltaPlanner(
-                chunking_signature=chunk_config.fingerprint(tokenizer_signature),
+        ).chunk_document(parsed)
+        chunking_signature = chunk_config.fingerprint(token_counter_signature(token_counter))
+
+        if embed:
+            delta_plan = DeltaPlanner(
+                chunking_signature=chunking_signature,
                 embedding_signature=embedding_signature,
-            )
-            delta_plan = planner.plan(outcome.document, outcome.chunks)
+            ).plan(outcome.document, outcome.chunks)
+            result = _run_embedding(settings, delta_plan)
+            _write_embedding_result(settings, delta_plan, result, as_json=json_output)
+            if not result.complete:
+                raise typer.Exit(code=1)
+            return
+
+        if dry_run:
+            delta_plan = DeltaPlanner(
+                chunking_signature=chunking_signature,
+                embedding_signature=embedding_signature,
+            ).plan(outcome.document, outcome.chunks)
+            _write_delta_plan(delta_plan, as_json=json_output)
+            return
     except RagPipelineError as exc:
         typer.echo(json.dumps(exc.to_dict(), ensure_ascii=False), err=True)
         raise typer.Exit(code=1) from exc
-
-    if dry_run:
-        if delta_plan is None:
-            raise RuntimeError("dry-run 未生成 DeltaPlan")
-        if json_output:
-            typer.echo(delta_plan.model_dump_json(indent=2))
-            return
-        typer.echo(f"来源: {delta_plan.document.source_uri}")
-        typer.echo(f"文档指纹: {delta_plan.document.doc_hash}")
-        typer.echo(f"基线版本: {delta_plan.document.base_version_id or '无'}")
-        typer.echo(f"未变化: {len(delta_plan.unchanged)}")
-        typer.echo(f"待向量化: {len(delta_plan.pending_embed)}")
-        typer.echo(f"待淘汰: {len(delta_plan.obsolete_ids)}")
-        typer.echo("模式: dry-run（只读；PostgreSQL 基线随 M5 接入）")
-        return
 
     if chunks_output:
         payload = [chunk.model_dump(mode="json") for chunk in outcome.chunks]
@@ -115,7 +204,10 @@ def ingest(
     typer.echo(f"章节数: {len(parsed.sections)}")
     typer.echo(f"切片数: {len(outcome.chunks)}")
     typer.echo(f"告警: {len(parsed.warnings)} 条")
-    typer.echo("说明: 解析与切片已完成；使用 --dry-run 查看增量计划，向量化与入库尚未接入。")
+    typer.echo(
+        "说明: 解析与切片已完成；可用 --dry-run 查看计划或 --embed 调用 Embedding，"
+        "数据库入库尚未接入。"
+    )
 
 
 @app.command("eval")

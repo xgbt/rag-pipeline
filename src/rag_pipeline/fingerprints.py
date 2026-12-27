@@ -31,7 +31,7 @@ def sha256_fingerprint(payload: JsonValue) -> str:
 class EmbeddingSignature:
     """影响向量语义与维度的 Embedding 配置身份。"""
 
-    model_name: str = "bge-m3"
+    model_name: str = "BAAI/bge-m3"
     dimension: int = 1024
     vector_version: str = "v1"
 

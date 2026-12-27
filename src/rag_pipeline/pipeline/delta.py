@@ -54,7 +54,7 @@ class DeltaPlanner:
     ) -> DeltaPlan:
         """对给定生效版本执行确定性 Diff，供执行链路和离线测试复用。"""
         current_chunks = tuple(chunks)
-        current_by_id = self._validate_current_chunks(current_chunks)
+        current_ids = self._current_chunk_ids(current_chunks)
         active_hashes = self._validate_active_version(document, active_version)
 
         unchanged: list[str] = []
@@ -69,7 +69,7 @@ class DeltaPlanner:
         obsolete_ids = [
             chunk.chunk_id
             for chunk in (active_version.chunks if active_version is not None else ())
-            if chunk.chunk_id not in current_by_id
+            if chunk.chunk_id not in current_ids
         ]
         doc_hash = compute_doc_hash(document, self._chunking_signature)
         return DeltaPlan(
@@ -84,13 +84,10 @@ class DeltaPlanner:
             obsolete_ids=obsolete_ids,
         )
 
-    def _validate_current_chunks(
-        self,
-        chunks: tuple[ChunkDraft, ...],
-    ) -> dict[str, ChunkDraft]:
-        by_id: dict[str, ChunkDraft] = {}
+    def _current_chunk_ids(self, chunks: tuple[ChunkDraft, ...]) -> set[str]:
+        chunk_ids: set[str] = set()
         for chunk in chunks:
-            if chunk.chunk_id in by_id:
+            if chunk.chunk_id in chunk_ids:
                 raise ContractValidationError(
                     "本次切片结果包含重复 chunk_id",
                     details={"chunk_id": chunk.chunk_id},
@@ -105,8 +102,8 @@ class DeltaPlanner:
                     "切片 chunk_hash 与当前 Embedding 配置不匹配",
                     details={"chunk_id": chunk.chunk_id},
                 )
-            by_id[chunk.chunk_id] = chunk
-        return by_id
+            chunk_ids.add(chunk.chunk_id)
+        return chunk_ids
 
     @staticmethod
     def _validate_active_version(
