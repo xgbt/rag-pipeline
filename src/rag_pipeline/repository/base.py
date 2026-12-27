@@ -1,4 +1,4 @@
-"""持久化边界；PostgreSQL 实现位于 repository.postgres。"""
+"""持久化与只读检索边界；PostgreSQL 实现位于 ``repository.postgres``。"""
 
 from __future__ import annotations
 
@@ -12,6 +12,8 @@ from rag_pipeline.schema import ActiveVersion, ParserInfo, SearchHit, VersionPub
 
 @runtime_checkable
 class Repository(Protocol):
+    """增量发布所需的持久化边界：只读当前生效版本 + 原子发布新版本。"""
+
     def get_active_version(self, source_uri: str) -> ActiveVersion | None:
         """若存在生效版本，返回该逻辑文档的生效版本。"""
         ...
@@ -26,7 +28,7 @@ class Repository(Protocol):
 
 @runtime_checkable
 class SearchRepository(Protocol):
-    """M6 检索评测依赖的只读查询边界，数据来源为 active_chunks 视图。"""
+    """M6 检索评测依赖的只读查询边界，数据来源为 ``active_chunks`` 视图。"""
 
     def vector_search(
         self,

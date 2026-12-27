@@ -41,6 +41,26 @@ class ContractModel(BaseModel):
     schema_version: SchemaVersion = SCHEMA_VERSION
 
 
+def _validate_chunk_groups(
+    groups: dict[str, list[str]],
+    *,
+    disjoint_prefix: str,
+) -> None:
+    """校验切片 ID 分组内唯一且组间互不相交，供 DeltaPlan 与 VersionPublication 复用。"""
+    for group_name, identifiers in groups.items():
+        if len(identifiers) != len(set(identifiers)):
+            raise ValueError(f"{group_name} must not contain duplicate chunk IDs")
+
+    group_sets = [set(identifiers) for identifiers in groups.values()]
+    for index, group_identifiers in enumerate(group_sets):
+        for other in group_sets[index + 1 :]:
+            if overlap := group_identifiers & other:
+                raise ValueError(
+                    f"{disjoint_prefix} groups must be disjoint; "
+                    f"overlapping chunk IDs: {sorted(overlap)}"
+                )
+
+
 class Doc(ContractModel):
     """提供给解析器的原始输入文档。
 
@@ -57,6 +77,7 @@ class Doc(ContractModel):
     @field_validator("raw_content", mode="before")
     @classmethod
     def _decode_raw_content(cls, value: object) -> object:
+        """JSON 传输层把 base64 原文还原为 bytes。"""
         if not isinstance(value, str):
             return value
 
@@ -67,6 +88,7 @@ class Doc(ContractModel):
 
     @field_serializer("raw_content", when_used="json")
     def _encode_raw_content(self, value: bytes) -> str:
+        """JSON 序列化时把 bytes 编码为 base64 文本。"""
         return base64.b64encode(value).decode("ascii")
 
 
@@ -80,6 +102,7 @@ class PageMapping(ContractModel):
 
     @model_validator(mode="after")
     def _validate_ranges(self) -> Self:
+        """区间上下界必须单调不减。"""
         if self.markdown_end < self.markdown_start:
             raise ValueError("markdown_end must be greater than or equal to markdown_start")
         if self.page_end < self.page_start:
@@ -121,6 +144,7 @@ class SectionNode(ContractModel):
 
     @model_validator(mode="after")
     def _validate_page_range(self) -> Self:
+        """页码起止必须成对出现且 end >= start。"""
         if (self.page_start is None) != (self.page_end is None):
             raise ValueError("page_start and page_end must be provided together")
         if (
@@ -146,6 +170,7 @@ class ParsedDocument(ContractModel):
 
     @model_validator(mode="after")
     def _validate_section_hierarchy(self) -> Self:
+        """校验 section_id 唯一、父节点存在且层级无环。"""
         nodes = {section.section_id: section for section in self.sections}
         if len(nodes) != len(self.sections):
             raise ValueError("section_id values must be unique within a parsed document")
@@ -208,22 +233,15 @@ class DeltaPlan(ContractModel):
 
     @model_validator(mode="after")
     def _validate_unique_ids(self) -> Self:
-        groups = {
-            "unchanged": list(self.unchanged),
-            "pending_embed": [chunk.chunk_id for chunk in self.pending_embed],
-            "obsolete_ids": list(self.obsolete_ids),
-        }
-        for group_name, identifiers in groups.items():
-            if len(identifiers) != len(set(identifiers)):
-                raise ValueError(f"{group_name} must not contain duplicate chunk IDs")
-
-        group_sets = [set(identifiers) for identifiers in groups.values()]
-        for index, group_identifiers in enumerate(group_sets):
-            for other in group_sets[index + 1 :]:
-                if overlap := group_identifiers & other:
-                    raise ValueError(
-                        f"delta groups must be disjoint; overlapping chunk IDs: {sorted(overlap)}"
-                    )
+        """三类切片分组必须各自唯一且互不相交，保证 Diff 覆盖无歧义。"""
+        _validate_chunk_groups(
+            {
+                "unchanged": list(self.unchanged),
+                "pending_embed": [chunk.chunk_id for chunk in self.pending_embed],
+                "obsolete_ids": list(self.obsolete_ids),
+            },
+            disjoint_prefix="delta",
+        )
         return self
 
 
@@ -238,6 +256,7 @@ class EmbeddingRecord(ContractModel):
 
     @model_validator(mode="after")
     def _validate_vector(self) -> Self:
+        """向量长度必须等于声明维度且所有分量为有限数值。"""
         if len(self.vector) != self.dimension:
             raise ValueError(
                 f"vector length {len(self.vector)} does not match dimension {self.dimension}"
@@ -255,6 +274,7 @@ class ReadyChunk(ContractModel):
 
     @model_validator(mode="after")
     def _validate_embedding_identity(self) -> Self:
+        """向量记录必须与所属切片草稿的 chunk_id 和 chunk_hash 一致。"""
         if self.draft.chunk_id != self.embedding.chunk_id:
             raise ValueError("embedding chunk_id must match the draft chunk_id")
         if self.draft.chunk_hash != self.embedding.chunk_hash:
@@ -272,6 +292,7 @@ class ActiveVersion(ContractModel):
 
     @model_validator(mode="after")
     def _validate_chunk_ids(self) -> Self:
+        """生效版本内 chunk_id 必须唯一。"""
         identifiers = [chunk.chunk_id for chunk in self.chunks]
         if len(identifiers) != len(set(identifiers)):
             raise ValueError("active version must not contain duplicate chunk IDs")
@@ -291,25 +312,18 @@ class VersionPublication(ContractModel):
 
     @model_validator(mode="after")
     def _validate_publication(self) -> Self:
+        """校验发布分组唯一且互斥、复用/淘汰切片必须有基线、新切片归属已知章节。"""
         section_ids = {section.section_id for section in self.document.sections}
-        chunk_ids = [ready_chunk.draft.chunk_id for ready_chunk in self.ready_chunks]
-        if len(chunk_ids) != len(set(chunk_ids)):
-            raise ValueError("ready_chunks must not contain duplicate chunk IDs")
-        if len(self.unchanged_ids) != len(set(self.unchanged_ids)):
-            raise ValueError("unchanged_ids must not contain duplicate chunk IDs")
-        if len(self.obsolete_ids) != len(set(self.obsolete_ids)):
-            raise ValueError("obsolete_ids must not contain duplicate chunk IDs")
         if (self.unchanged_ids or self.obsolete_ids) and self.base_version_id is None:
             raise ValueError("base_version_id is required when carrying or obsoleting chunks")
-
-        groups = [set(chunk_ids), set(self.unchanged_ids), set(self.obsolete_ids)]
-        for index, identifiers in enumerate(groups):
-            for other in groups[index + 1 :]:
-                if overlap := identifiers & other:
-                    raise ValueError(
-                        "publication groups must be disjoint; "
-                        f"overlapping chunk IDs: {sorted(overlap)}"
-                    )
+        _validate_chunk_groups(
+            {
+                "ready_chunks": [ready_chunk.draft.chunk_id for ready_chunk in self.ready_chunks],
+                "unchanged_ids": list(self.unchanged_ids),
+                "obsolete_ids": list(self.obsolete_ids),
+            },
+            disjoint_prefix="publication",
+        )
 
         for ready_chunk in self.ready_chunks:
             if ready_chunk.draft.section_id not in section_ids:
@@ -335,6 +349,7 @@ class GoldenCase(ContractModel):
 
     @model_validator(mode="after")
     def _validate_expectations(self) -> Self:
+        """每条用例至少期望一个 chunk/section，且期望列表与标签不得重复。"""
         if not self.expected_chunk_ids and not self.expected_section_ids:
             raise ValueError("a golden case must expect at least one chunk or section")
         if len(self.expected_chunk_ids) != len(set(self.expected_chunk_ids)):

@@ -2,43 +2,46 @@
 
 ## Project Structure & Module Organization
 
-- `src/rag_pipeline/` is the installable package: `cli.py` defines Typer commands, `config.py` holds settings, `fingerprints.py` owns deterministic fingerprints, and `schema.py` defines the versioned contracts.
-- `parsers/` implements M1 file loading, format routing, PDF/DOCX probes, native parsers, and lazy RapidOCR; `chunkers/` implements M2 hierarchy/chunking/tagging; `pipeline/` contains `DeltaPlanner`, `EmbeddingBatcher`, and ingestion orchestration; `eval/` implements M6 golden dataset loading, RRF hybrid fusion, and `EvalRunner` metrics reports; `strategies/`, `clients/`, and `repository/` contain `Protocol` boundaries and PostgreSQL implementations.
-- `tests/` holds the pytest suite; `tests/fixture_builders.py` generates binary fixtures deterministically. `eval/` holds the golden dataset, local evaluation corpus, and evaluation documentation.
-- `docs/ARCHITECTURE.md` is the living architecture document; update it whenever modules, contracts, or milestone status changes.
+- `src/rag_pipeline/` is the installable package and is organized by pipeline stage:
+  - M0 boundaries: `schema.py` (versioned contracts), `errors.py`, `fingerprints.py`, `config.py`, `strategies/`;
+  - M1 parsing: `parsers/` (`loading`, `routing`, `markdown`, `docx`, `pdf` + `pdf_probe`/`pdf_support`, `ocr` + `ocr_layout`, `common`);
+  - M2 chunking/tagging: `chunkers/` (`sections`, `splitting`, `chunker`, `tags`, `tokens`, `data/fitness-tags.json`);
+  - M3–M5 orchestration: `pipeline/` (`delta`, `embedding`, `ingest`, `workflow`);
+  - M4 client boundary: `clients/`; M5 persistence: `repository/`; M6 evaluation: `eval/` (`dataset`, `retrieval`, `runner`, `report`);
+  - wiring/presentation: `runtime.py` (Settings → shared identity/clients) and `cli.py` (thin Typer layer for options, stage calls, rendering).
+- `tests/` holds the pytest suite; `tests/fixture_builders.py` deterministically generates binary fixtures. `eval/` holds the golden dataset, local corpus, and evaluation documentation; `migrations/` holds PostgreSQL/pgvector SQL.
+- `docs/ARCHITECTURE.md` is the living architecture document; update it whenever modules, contracts, warning codes, or milestone status changes.
 
-M0–M6 are implemented. CLI `ingest` parses a single file, builds hierarchical chunks, emits a `--dry-run` DeltaPlan, embeds with `--embed`, and atomically publishes to PostgreSQL/pgvector with `--publish`; CLI `eval` runs the golden dataset through hybrid retrieval (pgvector cosine + `tsvector` keyword + RRF), writes an `EvalReport`, and supports threshold/baseline gates with non-zero exit codes.
+M0–M6 are implemented. `DocumentPreparer` (M1+M2) → `IngestWorkflow` (M3–M5) → `PostgresRepository` drives ingestion; `cli.py` only validates options and renders stage outputs. CLI `ingest` supports parse/chunks, `--dry-run`, `--embed`, and `--publish`; CLI `eval` runs hybrid retrieval (pgvector cosine + `tsvector` keyword + RRF), writes an `EvalReport`, and enforces threshold/baseline gates with non-zero exit codes.
 
 ## Build, Test, and Development Commands
 
-- `uv sync` installs dependencies from `uv.lock`.
-- `uv run rag-pipeline --help` lists CLI commands; `uv run rag-pipeline ingest tests/fixtures/frontmatter.md [--json] [--chunks] [--dry-run] [--embed] [--publish]` exercises parsing, chunking, DeltaPlan, embedding, and publishing; `uv run rag-pipeline eval [--dataset eval/golden.jsonl] [--json] [--output PATH] [--min-recall 0.8] [--min-mrr 0.7] [--baseline REPORT]` runs offline retrieval evaluation.
-- `uv run pytest` runs the test suite; `RAG_TEST_DATABASE_URL=... uv run pytest tests/test_postgres_integration.py` runs the optional real PostgreSQL/pgvector integration tests.
+- `uv sync` installs dependencies from `uv.lock`; optional extras: `postgres`, `ocr`, `ocr-table`, `tokenizer`.
+- `uv run rag-pipeline --help` lists commands; `uv run rag-pipeline ingest tests/fixtures/frontmatter.md [--json] [--chunks] [--dry-run] [--embed] [--publish]` exercises stages 1–5; `uv run rag-pipeline eval [--dataset eval/golden.jsonl] [--json] [--output PATH] [--min-recall 0.8] [--min-mrr 0.7] [--baseline REPORT]` runs evaluation.
+- `uv run pytest` runs the offline suite; `RAG_TEST_DATABASE_URL=... uv run pytest tests/test_postgres_integration.py` runs optional real PostgreSQL/pgvector tests.
 - `uv run ruff check .` lints; `uv run ruff format .` formats; `uv run ruff format --check .` verifies formatting.
-- `uv run mypy` type-checks the package with the repository configuration.
-- `uv build` builds distributions with Hatchling.
+- `uv run mypy` type-checks the package with strict configuration; `uv build` builds distributions with Hatchling.
 
 ## Coding Style & Naming Conventions
 
-- Target Python 3.12, use 4-space indentation, double quotes, and a 100-character line limit.
-- Follow Ruff rules configured in `pyproject.toml`, including import sorting and `from __future__ import annotations`.
-- Use `snake_case` for modules, functions, and variables; `PascalCase` for classes; `UPPER_SNAKE_CASE` for constants.
-- Write code comments and docstrings in Chinese; keep identifiers, error codes, and contract fields in English.
-- Keep type hints complete: mypy runs in strict mode. Express dependency boundaries as `Protocol` interfaces and schemas as Pydantic `BaseModel` classes.
+- Target Python 3.12, 4-space indentation, double quotes, 100-character line limit, `from __future__ import annotations`, Ruff import sorting.
+- Use `snake_case` for modules/functions/variables, `PascalCase` for classes, `UPPER_SNAKE_CASE` for constants.
+- Write code comments and docstrings in Chinese; keep identifiers, error codes, and contract fields in English. Complex algorithms and transaction steps must document invariants and fallback behavior.
+- Keep type hints complete (mypy strict). Express dependency boundaries as `Protocol` interfaces and schemas as immutable Pydantic `ContractModel` subclasses. Keep CLI thin: business flow belongs in `pipeline/` and `eval/`, wiring in `runtime.py`.
 
 ## Testing Guidelines
 
 - Write pytest tests under `tests/test_<area>.py` with `test_<behavior>` functions.
-- Use Typer's `CliRunner` for CLI assertions and `Settings(_env_file=None)` to isolate tests from local `.env` files.
-- Generate binary PDF/DOCX fixtures with `tests/fixture_builders.py`; inject `FakeOCRPDFParser` or `FakeOCREngine` instead of requiring real OCR models or network access.
+- Use Typer's `CliRunner` for CLI assertions and `Settings(_env_file=None)` to isolate tests from local `.env` files. Repository injection point is `rag_pipeline.cli._create_repository`.
+- Generate binary PDF/DOCX fixtures with `tests/fixture_builders.py`; inject `FakeOCRPDFParser`/`FakeOCREngine`/table recognizers instead of requiring real OCR models or network access.
 - Eval tests use `FakeSearchRepository` / fake HTTP transports to hand-verify Recall@K, MRR, RRF fusion, bad cases, and exit-code gates offline; `eval/golden.jsonl` IDs are verified against chunking `eval/corpus/` in the unit suite.
 - Add or update tests with each behavior change. No coverage threshold is configured yet.
 
 ## Commit & Pull Request Guidelines
 
-- Git history uses Conventional Commit prefixes, currently `chore: initialize rag pipeline skeleton`. Use imperative, scoped subjects such as `feat(ingest): add text parser`.
+- Use Conventional Commit prefixes with imperative, scoped subjects, e.g. `feat(ingest): add text parser` or `refactor(pipeline): extract ingest workflow`.
 - PRs should explain the change, list validation commands, link a related issue when available, and include tests and documentation updates. No screenshot is required unless CLI output changes visibly.
 
 ## Configuration & Security
 
-Copy `.env.example` to `.env` for local development. Settings use the `RAG_` prefix and read `.env`; never commit `.env`, credentials, tokens, or caches, and keep `.env.example` limited to non-secret defaults.
+Copy `.env.example` to `.env` for local development. Settings use the `RAG_` prefix and read `.env`; Embedding keys come from `SILICONFLOW_API_KEY` or `RAG_EMBEDDING_API_KEY` as `SecretStr`. Never commit `.env`, credentials, tokens, or caches; keep `.env.example` limited to non-secret defaults.

@@ -56,6 +56,7 @@ class DocxProbeResult:
         )
 
     def metadata(self) -> dict[str, JsonValue]:
+        """转换为写入 ParserInfo 的探针摘要。"""
         return {
             "complexity_reasons": list(self.complexity_reasons),
             "paragraph_count": self.paragraph_count,
@@ -64,6 +65,7 @@ class DocxProbeResult:
 
 
 def _open_docx(raw_content: bytes, *, source_uri: str) -> DocxDocument:
+    """从内存字节打开 DOCX，损坏或非 DOCX 输入统一转为解析错误。"""
     try:
         return open_docx(BytesIO(raw_content))
     except Exception as exc:
@@ -74,6 +76,7 @@ def _open_docx(raw_content: bytes, *, source_uri: str) -> DocxDocument:
 
 
 def _has_merged_cells(document: DocxDocument) -> bool:
+    """检查纵向合并 ``w:vMerge`` 与跨度大于 1 的 ``w:gridSpan``。"""
     body = document.element.body
     if any(True for _ in body.iter(qn("w:vMerge"))):
         return True
@@ -90,6 +93,7 @@ def _has_merged_cells(document: DocxDocument) -> bool:
 
 
 def _has_multi_column(document: DocxDocument) -> bool:
+    """检查分栏数量大于 1 的 ``w:cols`` 设置。"""
     body = document.element.body
     for element in body.iter(qn("w:cols")):
         raw_value = element.get(qn("w:num"))
@@ -104,6 +108,7 @@ def _has_multi_column(document: DocxDocument) -> bool:
 
 
 def _assess_docx(document: DocxDocument) -> DocxProbeResult:
+    """统计段落/表格数量，并识别文本框、图形、嵌入对象、嵌套表格与分栏。"""
     body = document.element.body
     reasons: list[str] = []
     if any(True for _ in body.iter(qn("w:txbxContent"))):
@@ -137,12 +142,14 @@ def probe_docx(raw_content: bytes, *, source_uri: str = "<memory>") -> DocxProbe
 
 
 def _normalize_docx_text(text: str) -> str:
+    """统一换行并去除空行与行首尾空白。"""
     normalized = normalize_line_endings(text)
     lines = [line.strip() for line in normalized.split("\n")]
     return "\n".join(line for line in lines if line)
 
 
 def _heading_level(style_name: str) -> int | None:
+    """把 ``Heading 1``/``标题 1``/``Title`` 样式映射为 Markdown 标题级别。"""
     normalized = style_name.strip()
     if normalized.casefold() in {"title", "标题"}:
         return 1
@@ -151,6 +158,7 @@ def _heading_level(style_name: str) -> int | None:
 
 
 def _render_docx_table(table: Table) -> str:
+    """把 DOCX 表格渲染为管道表，合并单元格按锚点保留内容、覆盖位置留空。"""
     # 合并单元格会在多行多列重复返回同一个底层 <w:tc>，仅锚点保留内容，覆盖位置留空。
     seen: set[object] = set()
     rows: list[list[str]] = []
@@ -167,6 +175,7 @@ def _render_docx_table(table: Table) -> str:
 
 
 def _docx_core_metadata(document: DocxDocument) -> dict[str, JsonValue]:
+    """提取非空核心属性，日期格式化为 ISO 字符串。"""
     properties = document.core_properties
     candidates: dict[str, object] = {
         "title": properties.title,
@@ -193,6 +202,7 @@ def _extract_native_docx(
     doc: Doc,
     probe: DocxProbeResult,
 ) -> ParsedDocument:
+    """按正文顺序合并段落与表格为 Markdown，并填充标题、元数据与版式告警。"""
     blocks: list[str] = []
     first_heading = ""
     first_paragraph = ""
@@ -254,6 +264,7 @@ class DocxParser:
     """使用 python-docx 提取正文，并对复杂版式记录告警。"""
 
     def parse(self, doc: Doc) -> ParsedDocument:
+        """打开 DOCX，先做结构探针，再走 python-docx 原生提取。"""
         document = _open_docx(doc.raw_content, source_uri=doc.source_uri)
         probe = _assess_docx(document)
         return _extract_native_docx(document, doc, probe)

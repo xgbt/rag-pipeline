@@ -36,6 +36,7 @@ class EmbeddingSignature:
     vector_version: str = "v1"
 
     def __post_init__(self) -> None:
+        """校验并规范化身份字段，避免空白模型名或非正维度进入指纹。"""
         model_name = self.model_name.strip()
         vector_version = self.vector_version.strip()
         if not model_name:
@@ -48,6 +49,7 @@ class EmbeddingSignature:
         object.__setattr__(self, "vector_version", vector_version)
 
     def to_json_value(self) -> dict[str, JsonValue]:
+        """转换为参与 ``chunk_hash`` 的规范 JSON 值。"""
         return {
             "model_name": self.model_name,
             "dimension": self.dimension,
@@ -64,6 +66,7 @@ class ChunkingSignature:
     tokenizer_signature: str
 
     def __post_init__(self) -> None:
+        """校验切片参数范围，防止非法预算进入 doc_hash。"""
         if self.max_tokens <= 0:
             raise ValueError("max_tokens must be positive")
         if not 0.0 <= self.overlap_ratio < 1.0:
@@ -72,6 +75,7 @@ class ChunkingSignature:
             raise ValueError("tokenizer_signature must not be empty")
 
     def to_json_value(self) -> dict[str, JsonValue]:
+        """转换为参与 ``doc_hash`` 的规范 JSON 值。"""
         return {
             "max_tokens": self.max_tokens,
             "overlap_ratio": self.overlap_ratio,

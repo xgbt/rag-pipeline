@@ -15,6 +15,7 @@ from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo
 
 
 def _decode_utf8(raw_content: bytes, *, source_uri: str) -> str:
+    """严格按 UTF-8 解码；非法字节位置写入错误上下文。"""
     try:
         return raw_content.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -25,6 +26,7 @@ def _decode_utf8(raw_content: bytes, *, source_uri: str) -> str:
 
 
 def _to_json_value(value: object, *, field: str, source_uri: str) -> JsonValue:
+    """把 Frontmatter 值转换为 JSON 安全值，禁止非有限浮点与未知类型。"""
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, float):
@@ -57,6 +59,7 @@ def _split_frontmatter(
     *,
     source_uri: str,
 ) -> tuple[str, dict[str, JsonValue]]:
+    """拆分开头 YAML Frontmatter 与正文；缺失结束分隔符或非映射时报错。"""
     first_line, separator, remainder = text.partition("\n")
     if not separator or first_line.strip() != "---":
         return text, {}
@@ -99,6 +102,7 @@ def _split_frontmatter(
 
 
 def _first_h1(body: str) -> str | None:
+    """返回正文中第一个一级标题文本，作为缺省标题来源。"""
     for line in body.splitlines():
         stripped = line.strip()
         if stripped.startswith("# ") and len(stripped) > 2:
@@ -110,6 +114,7 @@ class MarkdownParser:
     """解析 Markdown 正文并提取 YAML Frontmatter 元数据。"""
 
     def parse(self, doc: Doc) -> ParsedDocument:
+        """解析 Markdown：提取 Frontmatter、归一化换行并按优先级确定标题。"""
         decoded = normalize_line_endings(_decode_utf8(doc.raw_content, source_uri=doc.source_uri))
         body, frontmatter = _split_frontmatter(decoded, source_uri=doc.source_uri)
         normalized_markdown = normalize_block(body)
@@ -143,6 +148,7 @@ class PlainTextParser:
     """解析 UTF-8 纯文本并统一换行。"""
 
     def parse(self, doc: Doc) -> ParsedDocument:
+        """解析纯文本：只做编码与换行规范化，标题取调用方标题或文件名主干。"""
         decoded = _decode_utf8(doc.raw_content, source_uri=doc.source_uri)
         normalized_text = normalize_block(decoded)
         title = doc.title.strip() or source_stem(doc.source_uri)

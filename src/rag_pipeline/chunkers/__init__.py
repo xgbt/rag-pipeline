@@ -1,7 +1,14 @@
-"""M2 层级切片、章节树与标签提取实现。"""
+"""M2 层级切片、章节树、纯文本切分原语与标签提取实现。"""
 
 from rag_pipeline.chunkers.chunker import ChunkConfig, ChunkOutcome, HierarchicalChunker
 from rag_pipeline.chunkers.sections import build_sections
+from rag_pipeline.chunkers.splitting import (
+    Block,
+    pack_units,
+    split_blocks,
+    split_table,
+    split_units,
+)
 from rag_pipeline.chunkers.tags import DICTIONARY_VERSION, FitnessTagExtractor
 from rag_pipeline.chunkers.tokens import (
     HeuristicTokenCounter,
@@ -12,6 +19,7 @@ from rag_pipeline.chunkers.tokens import (
 
 __all__ = [
     "DICTIONARY_VERSION",
+    "Block",
     "ChunkConfig",
     "ChunkOutcome",
     "FitnessTagExtractor",
@@ -20,5 +28,9 @@ __all__ = [
     "TokenizerCounter",
     "build_sections",
     "build_token_counter",
+    "pack_units",
+    "split_blocks",
+    "split_table",
+    "split_units",
     "token_counter_signature",
 ]

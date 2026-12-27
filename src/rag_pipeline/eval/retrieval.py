@@ -30,6 +30,8 @@ class FusedHit:
 
 @dataclass(slots=True)
 class _Accumulator:
+    """融合过程中按 ``(source_uri, chunk_id)`` 累计的单候选状态。"""
+
     hit: SearchHit
     fused_score: float = 0.0
     vector_rank: int | None = None

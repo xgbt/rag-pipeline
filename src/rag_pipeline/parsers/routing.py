@@ -61,6 +61,7 @@ class FileParser:
     ocr_parser: Parser | None = None
 
     def parse(self, doc: Doc) -> ParsedDocument:
+        """按检测出的文档类型分发到对应解析器，DOCX 不会被路由到 PDF。"""
         kind = detect_document_kind(doc)
         if kind == "markdown":
             return MarkdownParser().parse(doc)

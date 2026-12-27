@@ -24,6 +24,7 @@ class SiliconFlowEmbeddingClient:
         timeout_seconds: float = 30.0,
         transport: HttpTransport | None = None,
     ) -> None:
+        """校验连接参数；transport 未注入时使用标准库 urllib 实现。"""
         base_url = base_url.strip()
         api_key = api_key.strip()
         model_name = model_name.strip()
@@ -40,10 +41,12 @@ class SiliconFlowEmbeddingClient:
 
     @property
     def endpoint(self) -> str:
+        """兼容传入基础地址或完整 ``/embeddings`` 地址。"""
         base = self._base_url.rstrip("/")
         return base if base.endswith("/embeddings") else f"{base}/embeddings"
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        """发送文本批次并按响应 ``index`` 恢复请求顺序。"""
         text_list = list(texts)
         if not text_list:
             return []
@@ -83,6 +86,7 @@ class SiliconFlowEmbeddingClient:
         )
 
     def _raise_for_status(self, status_code: int) -> None:
+        """按状态码区分可重试（429/5xx）与不可重试（其他 4xx）错误。"""
         if 200 <= status_code < 300:
             return
         if status_code == 429:
@@ -117,6 +121,7 @@ class SiliconFlowEmbeddingClient:
         *,
         expected_count: int,
     ) -> list[list[float]]:
+        """校验响应信封的模型名、数量与 index，再按 index 还原顺序。"""
         response_model = payload.get("model")
         if not isinstance(response_model, str) or response_model != self._model_name:
             raise EmbeddingClientError(

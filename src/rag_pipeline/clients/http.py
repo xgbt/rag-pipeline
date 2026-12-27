@@ -21,6 +21,8 @@ class HttpResponse:
 
 
 class HttpTransport(Protocol):
+    """JSON POST 传输边界，测试可注入 Mock Transport 隔离真实网络。"""
+
     def post_json(
         self,
         url: str,
@@ -28,7 +30,9 @@ class HttpTransport(Protocol):
         headers: Mapping[str, str],
         payload: Mapping[str, JsonValue],
         timeout: float,
-    ) -> HttpResponse: ...
+    ) -> HttpResponse:
+        """发送 JSON 请求并返回状态码与响应体；网络错误抛 HttpTransportError。"""
+        ...
 
 
 class HttpTransportError(Exception):
@@ -46,6 +50,7 @@ class UrllibHttpTransport:
         payload: Mapping[str, JsonValue],
         timeout: float,
     ) -> HttpResponse:
+        """执行 JSON POST；HTTP 错误码作为正常响应返回，网络层异常转传输错误。"""
         body = json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
         request = Request(  # noqa: S310
             url=url,

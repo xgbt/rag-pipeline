@@ -14,6 +14,8 @@ _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
 
 @dataclass(frozen=True, slots=True)
 class _Heading:
+    """扫描到的 ATX 标题及其在 Markdown 中的字符偏移。"""
+
     level: int
     title: str
     line_start: int
@@ -87,6 +89,7 @@ def build_sections(document: ParsedDocument) -> ParsedDocument:
     occurrences: dict[tuple[str | None, str | None], int] = {}
 
     def next_id(parent_id: str | None, title: str | None) -> str:
+        """按父节点、标题与同名兄弟序号生成稳定 section_id。"""
         key = (parent_id, title)
         index = occurrences.get(key, 0)
         occurrences[key] = index + 1

@@ -40,6 +40,7 @@ class EvalRunner:
         rrf_k: int = 60,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
+        """校验评测参数；embed_questions 与 repository 均可注入替身做离线评测。"""
         normalized_code_version = code_version.strip()
         if not normalized_code_version:
             raise ValueError("code_version must not be empty")
@@ -85,6 +86,7 @@ class EvalRunner:
         return self._build_report(case_list, results)
 
     def _embed_question_vectors(self, questions: list[str]) -> list[list[float]]:
+        """向量化评测问题并校验数量、维度与有限数值。"""
         try:
             raw_vectors = self._embed_questions(questions)
         except EmbeddingClientError as exc:
@@ -115,6 +117,11 @@ class EvalRunner:
         return normalized
 
     def _evaluate_case(self, case: GoldenCase, question_vector: Sequence[float]) -> EvalCaseResult:
+        """单用例执行向量+关键词检索与 RRF，按 Top-K 计算 Recall 与倒数排名。
+
+        Recall = 命中期望 chunk/section 数 / 期望 chunk+section 总数；
+        Reciprocal Rank 取首个相关命中排名的倒数，无相关命中为 0。
+        """
         filters = case.metadata_filters or None
         started = self._clock()
         vector_hits = self._repository.vector_search(
@@ -174,6 +181,7 @@ class EvalRunner:
         cases: Sequence[GoldenCase],
         results: list[EvalCaseResult],
     ) -> EvalReport:
+        """汇总整体/分组指标、p95 延迟与 Bad Case（Recall < 1）。"""
         latencies = [result.latency_ms for result in results]
         return EvalReport(
             code_version=self._code_version,
@@ -200,6 +208,7 @@ class EvalRunner:
 
     @staticmethod
     def _group_metrics(results: Sequence[EvalCaseResult]) -> dict[str, EvalGroupMetrics]:
+        """按 ``tag:*`` 与 ``type:*`` 分组汇总指标，便于定位薄弱场景。"""
         buckets: dict[str, list[EvalCaseResult]] = {}
         for result in results:
             keys = [f"tag:{tag}" for tag in result.tags]
@@ -219,6 +228,7 @@ class EvalRunner:
 
 
 def _to_eval_hit(fused_hit: FusedHit, *, rank: int, relevant: bool) -> EvalHit:
+    """把融合候选转为报告中的命中记录，正文压缩并截断为 200 字符摘要。"""
     excerpt = " ".join(fused_hit.raw_content.split())
     return EvalHit(
         rank=rank,
@@ -236,10 +246,12 @@ def _to_eval_hit(fused_hit: FusedHit, *, rank: int, relevant: bool) -> EvalHit:
 
 
 def _mean(values: Sequence[float]) -> float:
+    """返回非空序列均值（调用方保证用例非空）。"""
     return sum(values) / len(values)
 
 
 def _percentile(values: Sequence[float], fraction: float) -> float:
+    """最近秩法计算分位数，例如 fraction=0.95 取 ceil(0.95*n) 位。"""
     ordered = sorted(values)
     rank = max(1, math.ceil(fraction * len(ordered)))
     return ordered[rank - 1]

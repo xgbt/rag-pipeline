@@ -74,7 +74,7 @@ module = ["yaml", "yaml.*", "tokenizers", "tokenizers.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["rag_pipeline.parsers.pdf"]
+module = ["rag_pipeline.parsers.pdf", "rag_pipeline.parsers.pdf_probe"]
 disallow_untyped_calls = false
 
 [[tool.mypy.overrides]]

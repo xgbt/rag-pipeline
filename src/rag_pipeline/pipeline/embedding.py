@@ -32,6 +32,7 @@ class EmbeddingFailure:
     details: dict[str, JsonValue] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, JsonValue]:
+        """转换为死信 JSONL 字段；不包含切片正文或密钥。"""
         return {
             "source_uri": self.source_uri,
             "chunk_id": self.chunk_id,
@@ -75,6 +76,7 @@ class EmbeddingBatcher:
         sleep: Callable[[float], None] = time.sleep,
         uniform: Callable[[], float] = random.random,
     ) -> None:
+        """校验批量与重试参数；sleep/uniform 注入用于离线确定性测试。"""
         model_name = model_name.strip()
         if not model_name or dimension <= 0 or batch_size <= 0 or max_concurrency <= 0:
             raise ValueError(
@@ -126,6 +128,7 @@ class EmbeddingBatcher:
         source_uri: str,
         batch: tuple[ChunkDraft, ...],
     ) -> tuple[tuple[ReadyChunk, ...], tuple[EmbeddingFailure, ...]]:
+        """处理单批：仅对客户端标记为可重试的错误执行指数退避重试。"""
         attempts = 0
         while True:
             attempts += 1
@@ -161,6 +164,7 @@ class EmbeddingBatcher:
         *,
         expected_count: int,
     ) -> list[list[float]]:
+        """校验返回数量并对每个向量执行维度、有限数值与归一化校验。"""
         if len(raw_vectors) != expected_count:
             raise EmbeddingClientError(
                 "Embedding 客户端返回的向量数量不符合请求",
@@ -177,6 +181,7 @@ class EmbeddingBatcher:
         attempts: int,
         error: EmbeddingClientError,
     ) -> tuple[EmbeddingFailure, ...]:
+        """整批失败时为批内每个切片生成一条死信记录。"""
         return tuple(
             EmbeddingFailure(
                 source_uri=source_uri,
@@ -192,10 +197,12 @@ class EmbeddingBatcher:
         )
 
     def _backoff_delay(self, attempts: int) -> float:
+        """指数退避 + 抖动：base * 2^(attempts-1) * (1 + jitter)。"""
         base_delay = self._retry_base_delay_seconds * (2 ** (attempts - 1))
         return float(base_delay * (1.0 + self._jitter_ratio * self._uniform()))
 
     def _append_dead_letters(self, failures: Sequence[EmbeddingFailure]) -> None:
+        """把最终失败追加写入 JSONL 死信文件。"""
         if self._dead_letter_path is None:
             return
         path = self._dead_letter_path

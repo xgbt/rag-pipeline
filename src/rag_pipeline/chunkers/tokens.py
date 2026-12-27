@@ -21,6 +21,7 @@ class HeuristicTokenCounter:
     signature = "heuristic-v1"
 
     def count(self, text: str) -> int:
+        """返回估算 Token 数；空文本为 0。"""
         cjk = len(_CJK_RE.findall(text))
         rest = _CJK_RE.sub(" ", text)
         words = sum(math.ceil(len(word) / 3) for word in _WORD_RE.findall(rest))
@@ -31,6 +32,7 @@ class TokenizerCounter:
     """基于本地 ``tokenizer.json``（如 bge-m3 的 XLM-RoBERTa）的精确计数。"""
 
     def __init__(self, tokenizer_path: str) -> None:
+        """懒加载可选依赖 tokenizers，并用文件内容哈希作为身份签名。"""
         try:
             from tokenizers import Tokenizer
         except ImportError as exc:
@@ -42,10 +44,12 @@ class TokenizerCounter:
         self.signature = f"tokenizer-sha256:{_file_sha256(tokenizer_path)}"
 
     def count(self, text: str) -> int:
+        """返回 tokenizer 编码后的 Token 数（不含特殊符号）。"""
         return len(self._tokenizer.encode(text, add_special_tokens=False).ids)
 
 
 def _file_sha256(path: str) -> str:
+    """流式计算本地文件 SHA-256，用于 tokenizer 身份签名。"""
     digest = hashlib.sha256()
     with Path(path).open("rb") as handle:
         for block in iter(lambda: handle.read(1024 * 1024), b""):

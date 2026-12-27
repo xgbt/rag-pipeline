@@ -33,6 +33,7 @@ class DeltaPlanner:
         chunking_signature: ChunkingSignature | None = None,
         embedding_signature: EmbeddingSignature | None = None,
     ) -> None:
+        """repository 仅用于便捷 ``plan()``；显式传入生效版本时可用 ``plan_against()``。"""
         self._repository = repository
         self._chunking_signature = chunking_signature or DEFAULT_CHUNKING_SIGNATURE
         self._embedding_signature = embedding_signature or DEFAULT_EMBEDDING_SIGNATURE
@@ -85,6 +86,7 @@ class DeltaPlanner:
         )
 
     def _current_chunk_ids(self, chunks: tuple[ChunkDraft, ...]) -> set[str]:
+        """校验本次切片 ID 唯一且 chunk_hash 与当前 Embedding 身份一致。"""
         chunk_ids: set[str] = set()
         for chunk in chunks:
             if chunk.chunk_id in chunk_ids:
@@ -110,6 +112,7 @@ class DeltaPlanner:
         document: ParsedDocument,
         active_version: ActiveVersion | None,
     ) -> dict[str, str]:
+        """校验生效版本归属当前文档，并返回 ``chunk_id -> chunk_hash`` 视图。"""
         if active_version is None:
             return {}
         if active_version.source_uri != document.source_uri:

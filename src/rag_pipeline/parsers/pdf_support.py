@@ -1,6 +1,10 @@
-"""PDF 打开、元数据提取与标题解析的共享辅助函数。"""
+"""PDF 打开、元数据提取、标题解析与表格探测的共享辅助函数。"""
 
 from __future__ import annotations
+
+from contextlib import redirect_stdout
+from io import StringIO
+from typing import cast
 
 import pymupdf
 from pydantic import JsonValue
@@ -56,3 +60,9 @@ def resolve_pdf_title(
         if stripped:
             return stripped[:120]
     return source_stem(doc.source_uri)
+
+
+def find_page_tables(page: pymupdf.Page) -> pymupdf.table.TableFinder | None:
+    """调用 find_tables 并屏蔽 PyMuPDF 首次探测写入 stdout 的提示。"""
+    with redirect_stdout(StringIO()):
+        return cast(pymupdf.table.TableFinder | None, page.find_tables())

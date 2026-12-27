@@ -30,6 +30,7 @@ def _compile_alias(alias: str) -> re.Pattern[str]:
 def _compile_categories(
     categories: dict[str, dict[str, list[str]]],
 ) -> dict[str, list[_PatternEntry]]:
+    """预编译 ``类别 -> [(规范标签, 别名正则列表)]``，避免逐切片重复编译。"""
     return {
         category: [
             (label, [_compile_alias(alias) for alias in aliases])
@@ -43,6 +44,7 @@ class FitnessTagExtractor:
     """按 JSON 词典提取标签，默认词典位于 ``chunkers/data/fitness-tags.json``。"""
 
     def __init__(self, dictionary_path: str | Path | None = None) -> None:
+        """加载并校验词典；自定义词典需提供 ``version`` 与 ``categories``。"""
         path = Path(dictionary_path) if dictionary_path is not None else DEFAULT_DICTIONARY_PATH
         payload = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(payload, dict) or not isinstance(payload.get("version"), str):
@@ -51,6 +53,7 @@ class FitnessTagExtractor:
         self._patterns: dict[str, list[_PatternEntry]] = _compile_categories(payload["categories"])
 
     def extract(self, document: ParsedDocument, chunk: ChunkDraft) -> dict[str, JsonValue]:
+        """从上下文前缀与正文中匹配各类标签，返回待合并的 ``{"tags": ...}``。"""
         text = f"{chunk.context_prefix}\n{chunk.raw_content}"
         tags: dict[str, JsonValue] = {
             category: [
