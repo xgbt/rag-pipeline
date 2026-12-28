@@ -17,6 +17,7 @@ from tests.fixture_builders import (
     make_simple_text_pdf,
     make_table_pdf,
     make_two_column_pdf,
+    make_two_column_section_pdf,
 )
 
 
@@ -82,6 +83,27 @@ def test_native_pdf_detects_larger_font_section_headings() -> None:
     assert "## Warm Up Section" in parsed.normalized_markdown
     assert "## Strength Section" in parsed.normalized_markdown
     assert "## PDF Heading Fixture" not in parsed.normalized_markdown
+
+
+def test_native_pdf_keeps_column_sections_together() -> None:
+    raw_content = make_two_column_section_pdf()
+    parsed = PDFParser().parse(
+        Doc(source_uri="column-sections.pdf", media_type="application/pdf", raw_content=raw_content)
+    )
+    markdown = parsed.normalized_markdown
+
+    ordered_markers = [
+        "Two column section fixture",
+        "LEFT SECTION",
+        "Left body one",
+        "Left body five",
+        "RIGHT SECTION",
+        "Right body one",
+        "Right body five",
+        "Footer after both columns.",
+    ]
+    positions = [markdown.index(marker) for marker in ordered_markers]
+    assert positions == sorted(positions)
 
 
 def test_native_pdf_joins_wrapped_lines_into_paragraph() -> None:

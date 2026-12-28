@@ -45,9 +45,9 @@ done
 - `eval/golden.rag_sources.jsonl`：36 条真实指南问题，`dataset_version=fitness-real-v1`，
   依赖 `rag_sources/{cn,us,intl}/` 下的本地 PDF/DOCX。受限全文不入库，因此干净检出
   无法直接复跑；`eval/report.rag_sources.json` 是历史真实语料快照，仅用于问题定位。
-- 仓库自带 Markdown 语料基线较容易（当前 36 题 Recall@5=1.0000、MRR=0.9861）；修改
-  解析、切片或检索后，除复跑该基线外，还应补充长 PDF、双栏版面、跨页表格、多答案
-  歧义和来源限定类问题，避免指标饱和掩盖真实退化。
+- 仓库自带 Markdown 语料基线较容易（当前 36 题 Recall@5=1.0000、MRR=0.9861）；
+  `eval/diverse/` 提供 11 份多格式语料与 41 条问题，覆盖双栏 PDF、跨页表格、DOCX
+  合并单元格、长章节与 metadata filter，详见 [`diverse/README.md`](diverse/README.md)。
 
 ## 评测口径
 

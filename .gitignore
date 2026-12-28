@@ -44,6 +44,8 @@ dead_letter.jsonl
 
 # M6 评测报告默认输出
 eval/report.json
+# 多格式压力评测语料由脚本确定性生成，不提交二进制文件
+eval/diverse/generated/
 
 # 本地人工 smoke test 语料（不提交受限全文或大体积二进制文件）
 rag_sources/

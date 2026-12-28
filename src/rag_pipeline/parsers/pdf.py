@@ -210,15 +210,100 @@ def _split_by_gap(
     return before, after
 
 
+def _order_columns(
+    blocks: list[_PageBlock],
+    *,
+    page_width: float,
+) -> list[_PageBlock] | None:
+    """尝试按栏间垂直空白恢复双栏阅读顺序；无法可靠分栏时返回 None。"""
+    if len(blocks) < 2:
+        return None
+    min_x_gap = max(10.0, page_width * 0.02)
+    x_gaps = _projection_gaps(
+        [(block.left, block.right) for block in blocks],
+        min_gap=min_x_gap,
+    )
+    if not x_gaps:
+        return None
+    widest_gap = max(x_gaps, key=lambda gap: gap[1] - gap[0])
+
+    left_group: list[_PageBlock] = []
+    right_group: list[_PageBlock] = []
+    spanning: list[_PageBlock] = []
+    for block in blocks:
+        if block.right <= widest_gap[0]:
+            left_group.append(block)
+        elif block.left >= widest_gap[1]:
+            right_group.append(block)
+        else:
+            spanning.append(block)
+    if not left_group or not right_group:
+        return None
+
+    column_top = max(
+        min(block.top for block in left_group),
+        min(block.top for block in right_group),
+    )
+    column_bottom = min(
+        max(block.bottom for block in left_group),
+        max(block.bottom for block in right_group),
+    )
+    if column_bottom - column_top <= 0:
+        return None
+
+    above: list[_PageBlock] = []
+    below: list[_PageBlock] = []
+    separators: list[_PageBlock] = []
+    left_column: list[_PageBlock] = []
+    right_column: list[_PageBlock] = []
+    for block in blocks:
+        if block in spanning:
+            if block.bottom <= column_top:
+                above.append(block)
+            elif block.top >= column_bottom:
+                below.append(block)
+            else:
+                separators.append(block)
+        elif block.bottom <= column_top:
+            above.append(block)
+        elif block.top >= column_bottom:
+            below.append(block)
+        elif block.top >= column_top and block.bottom <= column_bottom:
+            (left_column if block in left_group else right_column).append(block)
+        else:
+            separators.append(block)
+    if not left_column or not right_column:
+        return None
+
+    ordered = sorted(above, key=lambda block: (block.top, block.left))
+    remaining_left = sorted(left_column, key=lambda block: (block.top, block.left))
+    remaining_right = sorted(right_column, key=lambda block: (block.top, block.left))
+    for separator in sorted(separators, key=lambda block: (block.top, block.left)):
+        left_before = [block for block in remaining_left if block.top < separator.top]
+        right_before = [block for block in remaining_right if block.top < separator.top]
+        ordered.extend(left_before)
+        ordered.extend(right_before)
+        ordered.append(separator)
+        remaining_left = [block for block in remaining_left if block.top >= separator.top]
+        remaining_right = [block for block in remaining_right if block.top >= separator.top]
+    ordered.extend(remaining_left)
+    ordered.extend(remaining_right)
+    ordered.extend(sorted(below, key=lambda block: (block.top, block.left)))
+    return ordered
+
+
 def _order_page_blocks(blocks: list[_PageBlock], *, page_width: float) -> list[_PageBlock]:
     """按 XY-cut 版面投影恢复阅读顺序，避免双栏 PDF 左右栏逐行交错。
 
-    先找全页宽的水平空白带，把标题、双栏正文、页脚等横向区域分开；再在每个
-    区域内部找垂直栏间空白带，按左栏到右栏依次读取。若版面不存在足够宽的
-    空白带（单栏或复杂版式），回退到 ``(top, left)`` 的稳定排序。
+    优先识别贯穿页面的栏间垂直空白并划分左右栏，跨栏块作为分隔带；无法可靠
+    分栏时再按全页宽水平空白带切分标题/正文/页脚，最后回退到 ``(top, left)``
+    的稳定排序。
     """
     if len(blocks) <= 1:
         return list(blocks)
+    column_order = _order_columns(blocks, page_width=page_width)
+    if column_order is not None:
+        return column_order
 
     text_heights = [block.bottom - block.top for block in blocks if isinstance(block, _TextBlock)]
     reference_height = sorted(text_heights)[len(text_heights) // 2] if text_heights else 1.0

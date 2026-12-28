@@ -244,9 +244,9 @@ load_golden_cases(dataset) ──► GoldenCase[]
     单列误判表不还原；合并单元格覆盖位置为 `None`，按锚点保留内容、其余列留空并记录
     `pdf_table_merged_cells`；
   - 文本行 bbox 与表格区域重叠比例 ≥ `TABLE_TEXT_OVERLAP_RATIO=0.5` 时从纯文本移除；
-    正文行与表格块按 XY-cut 版面投影恢复阅读顺序：先按全页宽水平空白带切分标题/
-    正文/页脚，再在区域内按垂直栏间空白带从左栏读到右栏，无法分栏时回退
-    `(top, left)` 稳定排序；还原失败的区域保留原始文本；
+    正文行与表格块按 XY-cut 版面投影恢复阅读顺序：优先识别栏间垂直空白并划分左右栏，
+    跨栏块作为分隔带；无法可靠分栏时再按全页宽水平空白带切分标题/正文/页脚，最后
+    回退 `(top, left)` 稳定排序；还原失败的区域保留原始文本；
   - 同一 PyMuPDF 文本块或相邻同字号/同左边界且行距紧凑的折行合并为段落，中文直接
     拼接、英文补空格；正文中字号 ≥ 全文中位数 1.15 倍且长度 ≤80 的短行保守提升为
     `##` 章节标题（首个文本块保留为文档标题，不提升），让 PDF 也能进入 M2 章节树；
@@ -451,6 +451,10 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - `eval/golden.jsonl` 每行一个 `GoldenCase`，当前 36 条、`dataset_version=fitness-eval-v1`，
   配套语料在 `eval/corpus/`；`expected_chunk_ids`/`expected_section_ids` 由当前解析器、
   默认切片参数与 `fitness-tags-v2` 确定性生成，单测会复算校验。
+- `eval/diverse/` 由 `generate.py` 确定性生成 11 份多格式语料与 41 条金标
+  （`dataset_version=fitness-diverse-v1`），覆盖双栏 PDF、跨页表格、DOCX 合并单元格、
+  长章节和多证据问题；`generated/` 不入库，金标 ID 与生成语料绑定，解析/切片变化后
+  需重跑 `--write-golden` 并审查差异。
 - `load_golden_cases` 忽略空行；缺失/不可读抛 `ParseFailedError`；空数据集、重复
   `case_id` 与契约错误抛 `ContractValidationError` 并附行号。
 

@@ -73,6 +73,37 @@ def make_two_column_pdf() -> bytes:
     return pdf_bytes
 
 
+def make_two_column_section_pdf() -> bytes:
+    """生成两栏各有章节标题和正文的 PDF，用于验证栏内阅读顺序。"""
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_text((50, 55), "Two column section fixture", fontsize=15)
+    page.insert_text((50, 100), "LEFT SECTION", fontsize=12.5)
+    left_lines = [
+        "Left body one explains aerobic exercise.",
+        "Left body two describes steady pacing.",
+        "Left body three reminds readers to warm up.",
+        "Left body four suggests a short cool down.",
+        "Left body five records the total time.",
+    ]
+    right_lines = [
+        "Right body one explains strength training.",
+        "Right body two describes controlled squats.",
+        "Right body three reminds readers to rest.",
+        "Right body four suggests recording reps.",
+        "Right body five keeps technique stable.",
+    ]
+    for index, line in enumerate(left_lines):
+        page.insert_text((50, 125 + index * 18), line, fontsize=10.5)
+    page.insert_text((315, 100), "RIGHT SECTION", fontsize=12.5)
+    for index, line in enumerate(right_lines):
+        page.insert_text((315, 125 + index * 18), line, fontsize=10.5)
+    page.insert_text((50, 270), "Footer after both columns.", fontsize=10.5)
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
 def make_heading_section_pdf() -> bytes:
     """生成带大字号章节标题与正文段落的 PDF，用于验证标题识别。"""
     document = pymupdf.open()
