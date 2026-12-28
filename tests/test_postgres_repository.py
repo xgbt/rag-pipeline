@@ -247,6 +247,29 @@ def test_postgres_search_translates_vector_keyword_and_parser_queries() -> None:
     assert len(connection.calls) == 3
 
 
+def test_keyword_search_reports_missing_cjk_migration() -> None:
+    class MissingFunctionError(RuntimeError):
+        sqlstate = "42883"
+
+    connection = FakeConnection(
+        _routes([]),
+        fail_on="rag_search_tokens",
+        fail_exc=MissingFunctionError("function rag_search_tokens(text) does not exist"),
+    )
+    repository = PostgresRepository(
+        "postgresql://test/rag", connection_factory=lambda _: connection
+    )
+
+    with pytest.raises(RepositoryError) as caught:
+        repository.keyword_search("深蹲", limit=3)
+
+    assert "rag_search_tokens" in caught.value.message
+    assert caught.value.details["sqlstate"] == "42883"
+    assert caught.value.details["migration"] == "migrations/0003_cjk_keyword_search.sql"
+    assert connection.rollbacks == 1
+    assert connection.closed
+
+
 def test_postgres_search_rejects_bad_rows_and_invalid_limits() -> None:
     repository, _ = _repository(_routes([("embedding <=>", QueryResult(rows=[("only-one",)]))]))
     with pytest.raises(RepositoryError, match="列数不符合预期"):

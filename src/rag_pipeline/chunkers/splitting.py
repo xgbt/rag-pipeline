@@ -16,6 +16,8 @@ from rag_pipeline.strategies import TokenCounter
 
 _TABLE_SEPARATOR_CELL_RE = re.compile(r"^:?-{3,}:?$")
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?；;])|\n+|(?<=\.)\s+")
+_OVERLAP_PUNCT_BOUNDARY_RE = re.compile(r"[。！？!?；;，,、：:]\s*|\n+")
+_OVERLAP_SPACE_BOUNDARY_RE = re.compile(r"\s+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,8 +121,23 @@ def split_units(text: str, counter: TokenCounter, budget: int) -> list[str]:
     return units
 
 
+def _prefer_overlap_boundary(candidate: str) -> str:
+    """优先从句末/分句或空白边界开始重叠，避免下一块从词句中间截断。"""
+    for pattern in (_OVERLAP_PUNCT_BOUNDARY_RE, _OVERLAP_SPACE_BOUNDARY_RE):
+        for match in pattern.finditer(candidate):
+            suffix = candidate[match.end() :].strip()
+            if suffix:
+                return suffix
+    return candidate.strip()
+
+
 def tail_for_overlap(text: str, counter: TokenCounter, overlap_tokens: int) -> str:
-    """二分找出不超过重叠预算的最长尾部文本，用于下一块的开头重叠。"""
+    """二分找出不超过重叠预算的最长尾部文本，并尽量对齐自然边界。
+
+    先找到预算内最长的字符后缀；若该后缀从句子/词中间开始，则向后收缩到
+    首个句末、分句或空白边界之后。找不到可用边界时保留原后缀，保证重叠预算
+    仍被充分利用且不会丢失内容。
+    """
     if overlap_tokens <= 0 or not text:
         return ""
     low, high = 0, len(text)
@@ -130,7 +147,9 @@ def tail_for_overlap(text: str, counter: TokenCounter, overlap_tokens: int) -> s
             low = middle
         else:
             high = middle - 1
-    return text[len(text) - low :].strip() if low else ""
+    if low == 0:
+        return ""
+    return _prefer_overlap_boundary(text[len(text) - low :])
 
 
 def pack_units(

@@ -57,20 +57,26 @@ class _TableData:
 
 @dataclass(frozen=True, slots=True)
 class _TextBlock:
-    """版面上的单个正文文本行及其坐标。"""
+    """版面上的单个正文文本行及其包围盒、所属文本块与字号。"""
 
     text: str
     top: float
     left: float
+    right: float
+    bottom: float
+    block_index: int
+    font_size: float
 
 
 @dataclass(frozen=True, slots=True)
 class _TableBlock:
-    """版面上的表格块及其坐标。"""
+    """版面上的表格块及其包围盒。"""
 
     data: _TableData
     top: float
     left: float
+    right: float
+    bottom: float
 
 
 type _PageBlock = _TextBlock | _TableBlock
@@ -131,9 +137,9 @@ def _belongs_to_table(block: pymupdf.Rect, tables: list[pymupdf.Rect]) -> bool:
 
 
 def _page_text_blocks(page: pymupdf.Page, tables: list[pymupdf.Rect]) -> list[_TextBlock]:
-    """逐行提取非表格文本，保持 PyMuPDF 的原始行序。"""
+    """逐行提取非表格文本，并保留 PyMuPDF 文本块序号与字号。"""
     blocks: list[_TextBlock] = []
-    for block in page.get_text("dict")["blocks"]:
+    for block_index, block in enumerate(page.get_text("dict")["blocks"]):
         if int(block.get("type", 0)) != 0:
             continue
         for line in block.get("lines", []):
@@ -145,8 +151,104 @@ def _page_text_blocks(page: pymupdf.Page, tables: list[pymupdf.Rect]) -> list[_T
             text = "".join(cast(str, span.get("text", "")) for span in spans).strip()
             if not text:
                 continue
-            blocks.append(_TextBlock(text=text, top=float(rect.y0), left=float(rect.x0)))
+            font_size = max(
+                (float(cast(float, span.get("size", 0.0))) for span in spans),
+                default=0.0,
+            )
+            blocks.append(
+                _TextBlock(
+                    text=text,
+                    top=float(rect.y0),
+                    left=float(rect.x0),
+                    right=float(rect.x1),
+                    bottom=float(rect.y1),
+                    block_index=block_index,
+                    font_size=font_size,
+                )
+            )
     return blocks
+
+
+def _merged_intervals(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """合并重叠或相接的一维区间，用于识别版面空白带。"""
+    merged: list[tuple[float, float]] = []
+    for start, end in sorted(intervals):
+        if not merged or start > merged[-1][1]:
+            merged.append((start, end))
+        else:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+    return merged
+
+
+def _projection_gaps(
+    intervals: list[tuple[float, float]],
+    *,
+    min_gap: float,
+) -> list[tuple[float, float]]:
+    """返回投影区间之间宽度不小于 ``min_gap`` 的空白带。"""
+    merged = _merged_intervals(intervals)
+    return [
+        (previous[1], current[0])
+        for previous, current in pairwise(merged)
+        if current[0] - previous[1] >= min_gap
+    ]
+
+
+def _split_by_gap(
+    blocks: list[_PageBlock],
+    gap: tuple[float, float],
+    *,
+    vertical: bool,
+) -> tuple[list[_PageBlock], list[_PageBlock]]:
+    """按空白带中点切分块集合；空白带内没有块，因此不会拆散单个块。"""
+    cut = (gap[0] + gap[1]) / 2.0
+    before: list[_PageBlock] = []
+    after: list[_PageBlock] = []
+    for block in blocks:
+        coordinate = block.top if vertical else block.left
+        (before if coordinate < cut else after).append(block)
+    return before, after
+
+
+def _order_page_blocks(blocks: list[_PageBlock], *, page_width: float) -> list[_PageBlock]:
+    """按 XY-cut 版面投影恢复阅读顺序，避免双栏 PDF 左右栏逐行交错。
+
+    先找全页宽的水平空白带，把标题、双栏正文、页脚等横向区域分开；再在每个
+    区域内部找垂直栏间空白带，按左栏到右栏依次读取。若版面不存在足够宽的
+    空白带（单栏或复杂版式），回退到 ``(top, left)`` 的稳定排序。
+    """
+    if len(blocks) <= 1:
+        return list(blocks)
+
+    text_heights = [block.bottom - block.top for block in blocks if isinstance(block, _TextBlock)]
+    reference_height = sorted(text_heights)[len(text_heights) // 2] if text_heights else 1.0
+    min_y_gap = max(5.0, reference_height * 0.6)
+    y_gaps = _projection_gaps(
+        [(block.top, block.bottom) for block in blocks],
+        min_gap=min_y_gap,
+    )
+    if y_gaps:
+        widest_y_gap = max(y_gaps, key=lambda gap: gap[1] - gap[0])
+        upper, lower = _split_by_gap(blocks, widest_y_gap, vertical=True)
+        if upper and lower:
+            return _order_page_blocks(upper, page_width=page_width) + _order_page_blocks(
+                lower, page_width=page_width
+            )
+
+    min_x_gap = max(10.0, page_width * 0.02)
+    x_gaps = _projection_gaps(
+        [(block.left, block.right) for block in blocks],
+        min_gap=min_x_gap,
+    )
+    if x_gaps:
+        widest_x_gap = max(x_gaps, key=lambda gap: gap[1] - gap[0])
+        left, right = _split_by_gap(blocks, widest_x_gap, vertical=False)
+        if left and right:
+            return _order_page_blocks(left, page_width=page_width) + _order_page_blocks(
+                right, page_width=page_width
+            )
+
+    return sorted(blocks, key=lambda block: (block.top, block.left, block.right, block.bottom))
 
 
 def _page_blocks(page: pymupdf.Page) -> tuple[list[_PageBlock], int, bool]:
@@ -168,14 +270,22 @@ def _page_blocks(page: pymupdf.Page) -> tuple[list[_PageBlock], int, bool]:
             if data is None:
                 continue
             rect = pymupdf.Rect(table.bbox)
-            table_blocks.append(_TableBlock(data=data, top=float(rect.y0), left=float(rect.x0)))
+            table_blocks.append(
+                _TableBlock(
+                    data=data,
+                    top=float(rect.y0),
+                    left=float(rect.x0),
+                    right=float(rect.x1),
+                    bottom=float(rect.y1),
+                )
+            )
             table_rects.append(rect)
 
-    # 正文行与表格块按版面坐标统一排序，保证还原后的阅读顺序与原文一致。
+    # 正文行与表格块按版面空白投影恢复阅读顺序，避免双栏 PDF 左右栏逐行交错。
     blocks: list[_PageBlock] = [*_page_text_blocks(page, table_rects), *table_blocks]
-    blocks.sort(key=lambda block: (block.top, block.left))
+    ordered_blocks = _order_page_blocks(blocks, page_width=float(page_rect.width))
     merged_cells = sum(block.data.merged_cells for block in table_blocks)
-    return blocks, merged_cells, table_probe_failed
+    return ordered_blocks, merged_cells, table_probe_failed
 
 
 def _stitch_page_tables(pages: list[tuple[int, list[_PageBlock]]]) -> tuple[int, set[int]]:
@@ -216,24 +326,118 @@ def _stitch_page_tables(pages: list[tuple[int, list[_PageBlock]]]) -> tuple[int,
     return stitched, absorbed
 
 
-def _render_page_blocks(blocks: list[_PageBlock]) -> str:
-    """按版面顺序渲染页面块，表格输出管道表并与正文用空行分隔。"""
+def _is_cjk_char(char: str) -> bool:
+    """判断字符是否属于常用 CJK 统一表意文字区间。"""
+    return "\u4e00" <= char <= "\u9fff"
+
+
+def _join_text_lines(lines: list[str]) -> str:
+    """把同一段落的 PDF 折行合并为连续文本；中文直接拼接，英文补一个空格。"""
+    joined = ""
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line:
+            continue
+        if not joined:
+            joined = line
+            continue
+        if joined.endswith("-") and len(line) > 1 and line[0].islower() and line[1].islower():
+            joined = joined[:-1] + line
+        elif (
+            (_is_cjk_char(joined[-1]) and _is_cjk_char(line[0]))
+            or joined[-1] in "，。！？；：、（）《》【】"
+            or line[0] in "，。！？；：、（）《》【】"
+        ):
+            joined += line
+        else:
+            joined += " " + line
+    return joined
+
+
+def _should_merge_text_lines(
+    previous: _TextBlock,
+    current: _TextBlock,
+    *,
+    reference_height: float,
+) -> bool:
+    """判断相邻文本行是否属于同一段，避免把标题、分栏或新段落黏在一起。"""
+    vertical_gap = current.top - previous.bottom
+    max_line_gap = max(4.0, reference_height * 0.5)
+    if vertical_gap < -1.0 or vertical_gap > max_line_gap:
+        return False
+    if previous.block_index == current.block_index:
+        return True
+    if (
+        previous.font_size > 0
+        and current.font_size > 0
+        and abs(previous.font_size - current.font_size)
+        > max(previous.font_size, current.font_size) * 0.15
+    ):
+        return False
+    return abs(current.left - previous.left) <= max(12.0, reference_height)
+
+
+def _looks_like_heading(block: _TextBlock, *, heading_threshold: float | None) -> bool:
+    """按字号与长度保守识别 PDF 章节标题，避免把正文误升为 Markdown 标题。"""
+    if heading_threshold is None or block.font_size < heading_threshold:
+        return False
+    text = block.text.strip()
+    if not text or len(text) > 80:
+        return False
+    if text.endswith(("。", ".", "！", "!", "？", "?", "；", ";")):
+        return False
+    return not text.isdigit() and not re.fullmatch(r"第\s*\d+\s*页", text)
+
+
+def _render_page_blocks(
+    blocks: list[_PageBlock],
+    *,
+    heading_threshold: float | None = None,
+    skip_first_text: bool = False,
+) -> str:
+    """按版面顺序渲染页面块，合并同段折行并识别章节标题。"""
     parts: list[str] = []
-    previous_is_table = False
+    pending_lines: list[str] = []
+    previous_text: _TextBlock | None = None
+    first_text_skipped = not skip_first_text
+    text_heights = [block.bottom - block.top for block in blocks if isinstance(block, _TextBlock)]
+    reference_height = sorted(text_heights)[len(text_heights) // 2] if text_heights else 1.0
+
+    def flush_text() -> None:
+        nonlocal pending_lines, previous_text
+        if pending_lines:
+            rendered = _join_text_lines(pending_lines)
+            if rendered:
+                parts.append(rendered)
+        pending_lines = []
+        previous_text = None
+
     for block in blocks:
         if isinstance(block, _TableBlock):
+            flush_text()
             rendered = render_markdown_table(block.data.rows)
-            is_table = True
-        else:
-            rendered = block.text
-            is_table = False
-        if not rendered:
+            if rendered:
+                parts.append(rendered)
             continue
-        if parts:
-            parts.append("\n\n" if previous_is_table or is_table else "\n")
-        parts.append(rendered)
-        previous_is_table = is_table
-    return _normalize_pdf_page_text("".join(parts))
+        if not first_text_skipped:
+            first_text_skipped = True
+            is_heading = False
+        else:
+            is_heading = _looks_like_heading(block, heading_threshold=heading_threshold)
+        if is_heading:
+            flush_text()
+            parts.append(f"## {block.text.strip()}")
+            continue
+        if previous_text is not None and not _should_merge_text_lines(
+            previous_text,
+            block,
+            reference_height=reference_height,
+        ):
+            flush_text()
+        pending_lines.append(block.text)
+        previous_text = block
+    flush_text()
+    return _normalize_pdf_page_text("\n\n".join(parts))
 
 
 def _table_warnings(
@@ -282,9 +486,31 @@ def _parse_native_pdf(doc: Doc, probe: PDFProbeResult) -> ParsedDocument:
             pages.append((page_index + 1, blocks))
 
         stitched, absorbed_pages = _stitch_page_tables(pages)
+        text_font_sizes = [
+            block.font_size
+            for _, blocks in pages
+            for block in blocks
+            if isinstance(block, _TextBlock) and block.font_size > 0
+        ]
+        body_font_size = (
+            sorted(text_font_sizes)[len(text_font_sizes) // 2] if text_font_sizes else 0.0
+        )
+        heading_threshold = body_font_size * 1.15 if body_font_size > 0 else None
+        first_text_page = next(
+            (
+                page_no
+                for page_no, blocks in pages
+                if any(isinstance(block, _TextBlock) for block in blocks)
+            ),
+            None,
+        )
         segments: list[tuple[int, int, str]] = []
         for page_no, blocks in pages:
-            page_text = _render_page_blocks(blocks)
+            page_text = _render_page_blocks(
+                blocks,
+                heading_threshold=heading_threshold,
+                skip_first_text=page_no == first_text_page,
+            )
             if page_text:
                 segments.append((page_no, page_no, page_text))
             elif page_no in absorbed_pages and segments:

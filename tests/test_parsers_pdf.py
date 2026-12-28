@@ -11,10 +11,12 @@ from tests.fakes import FakeOCRPDFParser
 from tests.fixture_builders import (
     make_blank_cover_pdf,
     make_complex_table_pdf,
+    make_heading_section_pdf,
     make_merged_cell_table_pdf,
     make_scanned_pdf,
     make_simple_text_pdf,
     make_table_pdf,
+    make_two_column_pdf,
 )
 
 
@@ -41,6 +43,55 @@ def test_simple_pdf_routes_native_and_builds_page_mappings() -> None:
         assert mapping.page_start == expected_page
         assert mapping.page_end == expected_page
         assert f"Training Guide Page {expected_page}" in page_slice
+
+
+def test_native_pdf_orders_two_columns_before_next_column() -> None:
+    raw_content = make_two_column_pdf()
+    parsed = PDFParser().parse(
+        Doc(source_uri="columns.pdf", media_type="application/pdf", raw_content=raw_content)
+    )
+    markdown = parsed.normalized_markdown
+
+    ordered_markers = [
+        "Two column reading order fixture",
+        "LEFT ONE",
+        "LEFT TWO",
+        "LEFT THREE",
+        "LEFT FOUR",
+        "LEFT FIVE",
+        "RIGHT ONE",
+        "RIGHT TWO",
+        "RIGHT THREE",
+        "RIGHT FOUR",
+        "RIGHT FIVE",
+        "Footer after both columns.",
+    ]
+    positions = [markdown.index(marker) for marker in ordered_markers]
+    assert positions == sorted(positions)
+    assert "LEFT ONE" in markdown
+    assert "RIGHT ONE" in markdown
+
+
+def test_native_pdf_detects_larger_font_section_headings() -> None:
+    raw_content = make_heading_section_pdf()
+    parsed = PDFParser().parse(
+        Doc(source_uri="headings.pdf", media_type="application/pdf", raw_content=raw_content)
+    )
+
+    assert parsed.normalized_markdown.startswith("PDF Heading Fixture")
+    assert "## Warm Up Section" in parsed.normalized_markdown
+    assert "## Strength Section" in parsed.normalized_markdown
+    assert "## PDF Heading Fixture" not in parsed.normalized_markdown
+
+
+def test_native_pdf_joins_wrapped_lines_into_paragraph() -> None:
+    raw_content = make_simple_text_pdf()
+    parsed = PDFParser().parse(
+        Doc(source_uri="wrapped.pdf", media_type="application/pdf", raw_content=raw_content)
+    )
+
+    assert "muscular strength. Aim for at least" in parsed.normalized_markdown
+    assert "strength.\nAim for at least" not in parsed.normalized_markdown
 
 
 def test_blank_cover_pages_continue_sampling_later_pages() -> None:

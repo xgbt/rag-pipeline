@@ -394,11 +394,22 @@ class PostgresRepository:
         if not normalized_query:
             return []
         filters_literal = _json_text(dict(metadata_filters or {}))
-        rows = self._fetch_rows(
-            _KEYWORD_SEARCH,
-            (normalized_query, filters_literal, _require_limit(limit)),
-            failure_message="PostgreSQL 关键词检索失败",
-        )
+        try:
+            rows = self._fetch_rows(
+                _KEYWORD_SEARCH,
+                (normalized_query, filters_literal, _require_limit(limit)),
+                failure_message="PostgreSQL 关键词检索失败",
+            )
+        except RepositoryError as exc:
+            if exc.details.get("sqlstate") == "42883":
+                raise RepositoryError(
+                    "PostgreSQL 关键词检索失败：缺少 rag_search_tokens，请先应用迁移",
+                    details={
+                        **exc.details,
+                        "migration": "migrations/0003_cjk_keyword_search.sql",
+                    },
+                ) from exc
+            raise
         return [_search_hit_from_row(row) for row in rows]
 
     def list_active_parser_infos(self) -> list[ParserInfo]:

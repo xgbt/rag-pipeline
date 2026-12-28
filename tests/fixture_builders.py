@@ -44,6 +44,67 @@ def make_simple_text_pdf(page_count: int = 2) -> bytes:
     return pdf_bytes
 
 
+def make_two_column_pdf() -> bytes:
+    """生成带标题、双栏正文与页脚的 PDF，用于验证跨栏阅读顺序。"""
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_text((50, 60), "Two column reading order fixture", fontsize=16)
+    left_lines = [
+        "LEFT ONE aerobic exercise keeps the heart healthy.",
+        "LEFT TWO brisk walking is easy to start.",
+        "LEFT THREE cycling builds leg endurance.",
+        "LEFT FOUR swimming reduces joint load.",
+        "LEFT FIVE rest between hard sessions.",
+    ]
+    right_lines = [
+        "RIGHT ONE strength training builds muscle.",
+        "RIGHT TWO squats improve lower body power.",
+        "RIGHT THREE rows support posture.",
+        "RIGHT FOUR presses develop upper body strength.",
+        "RIGHT FIVE progress gradually each week.",
+    ]
+    for index, line in enumerate(left_lines):
+        page.insert_text((50, 100 + index * 20), line, fontsize=10)
+    for index, line in enumerate(right_lines):
+        page.insert_text((315, 100 + index * 20), line, fontsize=10)
+    page.insert_text((50, 260), "Footer after both columns.", fontsize=10)
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
+def make_heading_section_pdf() -> bytes:
+    """生成带大字号章节标题与正文段落的 PDF，用于验证标题识别。"""
+    document = pymupdf.open()
+    page = document.new_page(width=595, height=842)
+    page.insert_text((50, 60), "PDF Heading Fixture", fontsize=16)
+    page.insert_text((50, 100), "Warm Up Section", fontsize=13)
+    page.insert_textbox(
+        pymupdf.Rect(50, 120, 545, 220),
+        "Start with five minutes of easy movement to raise the heart rate.\n"
+        "Move the ankles, knees, hips and shoulders through a comfortable range.\n"
+        "Keep the breathing steady and avoid holding the breath during the warm up.\n"
+        "Finish with two relaxed practice repetitions of the main movement.\n"
+        "Only begin the main session when the joints feel ready and the technique is stable.\n"
+        "Stop and reassess if any movement causes sharp pain or dizziness.",
+        fontsize=10.5,
+    )
+    page.insert_text((50, 260), "Strength Section", fontsize=13)
+    page.insert_textbox(
+        pymupdf.Rect(50, 280, 545, 380),
+        "Complete two controlled sets of squats with a comfortable range of motion.\n"
+        "Rest between sets and keep the technique stable before adding more load.\n"
+        "Record the repetitions and note any pain or unusual fatigue after the session.\n"
+        "Progress by changing only one variable at a time, such as reps or weight.\n"
+        "Use a spotter or stable support when the exercise requires extra balance.\n"
+        "End the session with easy walking and gentle stretching for recovery.",
+        fontsize=10.5,
+    )
+    pdf_bytes = document.tobytes()
+    document.close()
+    return pdf_bytes
+
+
 def make_scanned_pdf() -> bytes:
     """生成整页图片且没有文本层的扫描 PDF。"""
     document = pymupdf.open()

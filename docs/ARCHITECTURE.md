@@ -243,8 +243,13 @@ load_golden_cases(dataset) ──► GoldenCase[]
   - 每页调用 `find_page_tables()`，逐格提取行列文本交给 `render_markdown_table`；单行/
     单列误判表不还原；合并单元格覆盖位置为 `None`，按锚点保留内容、其余列留空并记录
     `pdf_table_merged_cells`；
-  - 文本行 bbox 与表格区域重叠比例 ≥ `TABLE_TEXT_OVERLAP_RATIO=0.5` 时从纯文本移除，
-    表格块与正文块按 `(top, left)` 统一排序；还原失败的区域保留原始文本；
+  - 文本行 bbox 与表格区域重叠比例 ≥ `TABLE_TEXT_OVERLAP_RATIO=0.5` 时从纯文本移除；
+    正文行与表格块按 XY-cut 版面投影恢复阅读顺序：先按全页宽水平空白带切分标题/
+    正文/页脚，再在区域内按垂直栏间空白带从左栏读到右栏，无法分栏时回退
+    `(top, left)` 稳定排序；还原失败的区域保留原始文本；
+  - 同一 PyMuPDF 文本块或相邻同字号/同左边界且行距紧凑的折行合并为段落，中文直接
+    拼接、英文补空格；正文中字号 ≥ 全文中位数 1.15 倍且长度 ≤80 的短行保守提升为
+    `##` 章节标题（首个文本块保留为文档标题，不提升），让 PDF 也能进入 M2 章节树；
   - 相邻页满足“页尾/页首边缘阈值 `CROSS_PAGE_EDGE_RATIO=0.12` + 列数一致”的表格拼接
     为一张，续页重复表头只保留一份；续页无其他内容时扩展起始页 `page_end` 区间；
   - 按页段调用 `assemble_page_ranges` 生成 `normalized_markdown` 与半开区间
@@ -309,7 +314,8 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - `split_blocks`：把章节正文拆为普通文本块与 Markdown 管道表块，围栏代码块内不识别
   表格，表头下一行必须是分隔行才认定为表格。
 - `split_units`：段落 → 句子 → 按 Token 二分硬切，保证每个最小单元不超预算；
-  `pack_units`：贪心打包并携带上一块尾部重叠，预算被重叠占满时去重重试；
+  `pack_units`：贪心打包并携带上一块尾部重叠，预算被重叠占满时去重重试；重叠尾部
+  优先从句末/分句或空白边界开始，找不到自然边界时才保留预算内最长字符后缀；
   `split_table`：整表超限时按行拆分并在每块重复表头，返回是否拆分。
 
 ### 6.3 切片编排（`chunker.py`）

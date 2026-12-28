@@ -148,6 +148,7 @@ class HierarchicalChunker:
         chunk_index = 0
 
         def emit(raw_content: str, *, standalone: bool, table_split: bool = False) -> None:
+            """将一段原始内容构建为 ChunkDraft，并递增当前章节内的块索引。"""
             nonlocal chunk_index
             metadata: dict[str, JsonValue] = {
                 "chunk_index": chunk_index,
@@ -161,6 +162,7 @@ class HierarchicalChunker:
             chunk_index += 1
 
         def flush_units() -> None:
+            """将当前累积的文本单元按预算打包为块，并清空累积列表。"""
             nonlocal units
             if not units:
                 return

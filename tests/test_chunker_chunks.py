@@ -17,6 +17,7 @@ from rag_pipeline.chunkers import (
     TokenizerCounter,
     build_token_counter,
 )
+from rag_pipeline.chunkers.splitting import tail_for_overlap
 from rag_pipeline.errors import UnsupportedInputError
 from rag_pipeline.fingerprints import EmbeddingSignature
 from rag_pipeline.schema import ChunkDraft, ParsedDocument, ParserInfo
@@ -123,6 +124,15 @@ def test_long_section_splits_with_overlap_within_token_budget() -> None:
     overlap_tail = chunks[0].raw_content[-5:]
     assert chunks[1].raw_content.startswith(overlap_tail)
     assert chunks[1].raw_content.endswith("第三段内容继续补充说明。")
+
+
+def test_overlap_prefers_sentence_boundary_instead_of_mid_sentence_cut() -> None:
+    text = "前文内容。第二句完整。第三句继续。"
+
+    overlap = tail_for_overlap(text, CharCounter(), 10)
+
+    assert text.endswith(overlap)
+    assert overlap == "第三句继续。"
 
 
 def test_overlap_does_not_cross_section_boundaries() -> None:

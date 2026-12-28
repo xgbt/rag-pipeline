@@ -95,9 +95,11 @@ RAG_TEST_DATABASE_URL="$RAG_DATABASE_URL" uv run pytest tests/test_postgres_inte
 
 - **解析路由**：`.md/.markdown/.txt/.docx/.pdf` 按扩展名路由（无扩展名才回退
   `media_type`）。PDF 先做前 12 页采样探针：扫描件/低文本密度走 RapidOCR，复杂表格
-  或探针失败仍走 PyMuPDF 原生提取并还原 Markdown 管道表，所有近似行为写入 `warnings`。
-- **切片与标签**：默认 500 Token 上限、块内 15% 重叠，表格整表保护，超长表按行拆分并
-  重复表头（`chunk_table_split` 告警）；切片带 `[文档 > H1 > H2]` 上下文前缀与
+  或探针失败仍走 PyMuPDF 原生提取并还原 Markdown 管道表；原生 PDF 按版面投影恢复
+  双栏阅读顺序、合并折行段落并按字号识别章节标题，所有近似行为写入 `warnings`。
+- **切片与标签**：默认 500 Token 上限、块内 15% 重叠，重叠优先对齐句末/分句边界，
+  表格整表保护，超长表按行拆分并重复表头（`chunk_table_split` 告警）；切片带
+  `[文档 > H1 > H2]` 上下文前缀与
   `chunk_index`/`token_count`/`is_standalone`/`tags` metadata。标签词典位于
   `chunkers/data/fitness-tags.json`，版本变化会通过 `chunk_hash` 触发重新向量化。
 - **Embedding**：默认 `https://api.siliconflow.cn/v1/embeddings` + `BAAI/bge-m3`（1024 维），
