@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import math
 import re
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Protocol, cast
 
 from rag_pipeline.errors import UnsupportedInputError
 from rag_pipeline.strategies.base import TokenCounter
@@ -13,6 +16,18 @@ from rag_pipeline.strategies.base import TokenCounter
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 _WORD_RE = re.compile(r"[A-Za-z0-9_]+")
 _SYMBOL_RE = re.compile(r"[^\w\s]")
+
+
+class _EncodingLike(Protocol):
+    """仅描述 Token 计数消费的编码结果字段。"""
+
+    ids: Sequence[int]
+
+
+class _TokenizerLike(Protocol):
+    """仅描述 Token 计数消费的 tokenizer 接口。"""
+
+    def encode(self, text: str, *, add_special_tokens: bool) -> _EncodingLike: ...
 
 
 class HeuristicTokenCounter:
@@ -34,13 +49,20 @@ class TokenizerCounter:
     def __init__(self, tokenizer_path: str) -> None:
         """懒加载可选依赖 tokenizers，并用文件内容哈希作为身份签名。"""
         try:
-            from tokenizers import Tokenizer
+            module = importlib.import_module("tokenizers")
         except ImportError as exc:
             raise UnsupportedInputError(
                 "Token 计数需要可选依赖 tokenizers",
                 details={"install": "uv sync --extra tokenizer"},
             ) from exc
-        self._tokenizer = Tokenizer.from_file(tokenizer_path)
+        tokenizer_class = getattr(module, "Tokenizer", None)
+        from_file = getattr(tokenizer_class, "from_file", None)
+        if not callable(from_file):
+            raise UnsupportedInputError(
+                "tokenizers 安装不完整：缺少 Tokenizer.from_file",
+                details={"module": "tokenizers"},
+            )
+        self._tokenizer = cast(_TokenizerLike, from_file(tokenizer_path))
         self.signature = f"tokenizer-sha256:{_file_sha256(tokenizer_path)}"
 
     def count(self, text: str) -> int:

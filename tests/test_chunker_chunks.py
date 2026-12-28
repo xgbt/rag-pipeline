@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import json
 from pathlib import Path
 
@@ -13,8 +14,10 @@ from rag_pipeline.chunkers import (
     FitnessTagExtractor,
     HeuristicTokenCounter,
     HierarchicalChunker,
+    TokenizerCounter,
     build_token_counter,
 )
+from rag_pipeline.errors import UnsupportedInputError
 from rag_pipeline.fingerprints import EmbeddingSignature
 from rag_pipeline.schema import ChunkDraft, ParsedDocument, ParserInfo
 from rag_pipeline.strategies import Chunker
@@ -331,3 +334,20 @@ def test_heuristic_token_counter_counts_cjk_and_words() -> None:
     assert counter.count("深蹲") == 2
     assert counter.count("barbell") == 3
     assert isinstance(build_token_counter(None), HeuristicTokenCounter)
+
+
+def test_tokenizer_counter_lazy_import_missing_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def fail_import(name: str, package: str | None = None) -> object:
+        raise ModuleNotFoundError(f"No module named '{name}'", name=name)
+
+    monkeypatch.setattr(importlib, "import_module", fail_import)
+    tokenizer_file = tmp_path / "tokenizer.json"
+    tokenizer_file.write_text("{}", encoding="utf-8")
+
+    with pytest.raises(UnsupportedInputError) as exc_info:
+        TokenizerCounter(str(tokenizer_file))
+
+    assert exc_info.value.details["install"] == "uv sync --extra tokenizer"
