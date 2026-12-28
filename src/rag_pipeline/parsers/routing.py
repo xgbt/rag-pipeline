@@ -5,12 +5,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Literal
 
+from rag_pipeline.domain import Doc, ParsedDocument
 from rag_pipeline.errors import UnsupportedInputError
 from rag_pipeline.parsers.common import DOCX_MEDIA_TYPE, source_suffix
 from rag_pipeline.parsers.docx import DocxParser
 from rag_pipeline.parsers.markdown import MarkdownParser, PlainTextParser
 from rag_pipeline.parsers.pdf import PDFParser
-from rag_pipeline.schema import Doc, ParsedDocument
 from rag_pipeline.strategies.base import Parser
 
 DocumentKind = Literal["markdown", "plaintext", "pdf", "docx"]

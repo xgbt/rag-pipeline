@@ -12,7 +12,7 @@ from typing import cast
 import pytest
 
 from rag_pipeline.clients.base import EmbeddingClient
-from rag_pipeline.clients.errors import EmbeddingClientError
+from rag_pipeline.domain import EmbeddingClientError
 from rag_pipeline.fingerprints import EmbeddingSignature, compute_chunk_hash
 from rag_pipeline.pipeline import EmbeddingBatcher
 from rag_pipeline.schema import ChunkDraft, ReadyChunk

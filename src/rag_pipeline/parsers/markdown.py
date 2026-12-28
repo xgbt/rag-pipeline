@@ -9,9 +9,9 @@ import yaml
 from pydantic import JsonValue
 
 from rag_pipeline import __version__
+from rag_pipeline.domain import Doc, ParsedDocument, ParserInfo
 from rag_pipeline.errors import ParseFailedError
 from rag_pipeline.parsers.common import normalize_block, normalize_line_endings, source_stem
-from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo
 
 
 def _decode_utf8(raw_content: bytes, *, source_uri: str) -> str:

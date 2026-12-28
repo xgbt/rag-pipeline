@@ -9,9 +9,9 @@ from dataclasses import dataclass, field
 import pytest
 from pydantic import JsonValue
 
-from rag_pipeline.clients.errors import EmbeddingClientError
 from rag_pipeline.clients.http import HttpResponse, HttpTransportError
 from rag_pipeline.clients.siliconflow import SiliconFlowEmbeddingClient
+from rag_pipeline.domain import EmbeddingClientError
 
 
 @dataclass

@@ -6,7 +6,7 @@ import hashlib
 import re
 from dataclasses import dataclass
 
-from rag_pipeline.schema import PageMapping, ParsedDocument, SectionNode
+from rag_pipeline.domain import PageMapping, ParsedDocument, SectionNode
 
 _HEADING_RE = re.compile(r"^(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$")
 _FENCE_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")

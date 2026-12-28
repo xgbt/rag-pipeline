@@ -25,9 +25,9 @@ from rag_pipeline.chunkers import (
     HeuristicTokenCounter,
     HierarchicalChunker,
 )
+from rag_pipeline.domain import Doc, GoldenCase
 from rag_pipeline.fingerprints import EmbeddingSignature
 from rag_pipeline.parsers import FileParser
-from rag_pipeline.schema import Doc, GoldenCase
 
 ROOT = Path(__file__).resolve().parents[2]
 GENERATED_DIR = Path(__file__).resolve().parent / "generated"

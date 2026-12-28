@@ -22,12 +22,12 @@ ingest(source)
 
 | 里程碑 | 状态 | 核心交付 | 验收要点 |
 | --- | --- | --- | --- |
-| M0 契约与测试基线 | 已完成 | `schema.py`、`errors.py`、`fingerprints.py`、`strategies/` | 契约可序列化且 JSON 安全；错误分类清晰；离线测试基线 |
+| M0 契约与测试基线 | 已完成 | `schema.py`、`fingerprints.py`、`domain.py`、`errors.py`、`config.py` | 契约可序列化且 JSON 安全；错误分类清晰；离线测试基线 |
 | M1 分层解析 | 已完成 | `parsers/`：路由、MD/TXT/DOCX/PDF 原生、RapidOCR、表格还原 | 常见文档走轻量路径；扫描件可 OCR；表格还原为管道表并显式告警 |
 | M2 层级切片与打标 | 已完成 | `chunkers/`：章节树、递归下切、表格保护、标签、Token 计数 | 确定性切片，满足 Token 上限、重叠与表格拆分规则 |
-| M3 幂等与增量 Diff | 已完成 | `fingerprints.py`、`pipeline/delta.py`、`--dry-run` | 重复文档零 Embedding；只对变化切片重算；删除进入 `obsolete_ids` |
-| M4 批量向量化 | 已完成 | `clients/`、`pipeline/embedding.py`、`runtime.py`、`--embed` | 批次/并发/重试/死信；向量契约严格校验；失败不进入发布 |
-| M5 事务发布 | 已完成 | `pipeline/ingest.py`、`pipeline/workflow.py`、`repository/`、`--publish` | 单事务原子切换；失败回滚；幂等重放；并发基线保护 |
+| M3 幂等与增量 Diff | 已完成 | `domain.py`、`application/ingestion.py`、`--dry-run` | 重复文档零 Embedding；只对变化切片重算；删除进入 `obsolete_ids` |
+| M4 批量向量化 | 已完成 | `application/ingestion.py`、`clients/`、`runtime.py`、`--embed` | 批次/并发/重试/死信；向量契约严格校验；失败不进入发布 |
+| M5 事务发布 | 已完成 | `domain.py`、`application/ingestion.py`、`repository/`、`--publish` | 单事务原子切换；失败回滚；幂等重放；并发基线保护 |
 | M6 离线检索评测 | 已完成 | `eval/`、`--min-recall`/`--min-mrr`/`--baseline` | 与在线服务同构的混合检索；指标、Bad Case 与退出码门禁 |
 
 ## 各里程碑关键结论

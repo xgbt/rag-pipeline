@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from rag_pipeline.domain import Doc
 from rag_pipeline.errors import ParseFailedError
 from rag_pipeline.parsers.common import DOCX_MEDIA_TYPE, source_suffix
-from rag_pipeline.schema import Doc
 
 _SUFFIX_MEDIA_TYPES = {
     ".md": "text/markdown",

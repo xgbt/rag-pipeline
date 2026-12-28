@@ -9,7 +9,7 @@ from typing import Final
 
 from pydantic import JsonValue
 
-from rag_pipeline.schema import ChunkDraft, ParsedDocument
+from rag_pipeline.domain import ChunkDraft, ParsedDocument
 
 DEFAULT_DICTIONARY_PATH: Final = Path(__file__).with_name("data") / "fitness-tags.json"
 DICTIONARY_VERSION: Final = json.loads(DEFAULT_DICTIONARY_PATH.read_text(encoding="utf-8"))[

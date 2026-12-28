@@ -79,7 +79,8 @@ uv run rag-pipeline eval --dataset eval/golden.jsonl --baseline eval/report.json
 - 未设置阈值/基线时只输出报告；`--min-recall`、`--min-mrr`、`--baseline`（也支持
   `RAG_EVAL_MIN_RECALL`、`RAG_EVAL_MIN_MRR`）不满足时仍写报告，但向 stderr 输出失败
   原因并返回非零退出码。
-- 报告读写与门禁逻辑位于 `rag_pipeline.eval.report`；默认单测不依赖网络或数据库，
+- 门禁策略位于 `rag_pipeline.domain.evaluate_gates`，报告读写位于 `rag_pipeline.eval`；
+  默认单测不依赖网络或数据库，
   真实 PostgreSQL 集成测试见 `tests/test_postgres_integration.py`（设置
   `RAG_TEST_DATABASE_URL` 后启用）。
 - `RerankClient` 契约保留，首版评测不启用重排。

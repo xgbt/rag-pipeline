@@ -13,6 +13,7 @@ from typing import Protocol, cast
 import pymupdf
 from pydantic import JsonValue
 
+from rag_pipeline.domain import Doc, ParsedDocument, ParserInfo, ParseWarning
 from rag_pipeline.errors import ParseFailedError, RagPipelineError, UnsupportedInputError
 from rag_pipeline.parsers.common import assemble_page_markdown, package_version
 from rag_pipeline.parsers.ocr_layout import (
@@ -30,7 +31,6 @@ from rag_pipeline.parsers.pdf_support import (
     open_pdf,
     resolve_pdf_title,
 )
-from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo, ParseWarning
 
 # 页面渲染放大倍数；2 倍对应 144 DPI，在速度与中文小字识别率之间较均衡。
 DEFAULT_RENDER_SCALE = 2.0

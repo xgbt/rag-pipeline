@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from pydantic import JsonValue
 
-from rag_pipeline.schema import PageMapping, ParsedDocument, ParseWarning
+from rag_pipeline.domain import PageMapping, ParsedDocument, ParseWarning
 
 ParseRoute = Literal["native", "ocr"]
 

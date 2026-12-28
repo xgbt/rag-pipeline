@@ -14,6 +14,7 @@ from docx.table import Table
 from docx.text.paragraph import Paragraph
 from pydantic import JsonValue
 
+from rag_pipeline.domain import Doc, ParsedDocument, ParserInfo, ParseWarning
 from rag_pipeline.errors import ParseFailedError
 from rag_pipeline.parsers.common import (
     normalize_line_endings,
@@ -21,7 +22,6 @@ from rag_pipeline.parsers.common import (
     render_markdown_table,
     source_stem,
 )
-from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo, ParseWarning
 
 _HEADING_PATTERN = re.compile(r"^(?:heading|标题)\s*([1-6])$", re.IGNORECASE)
 

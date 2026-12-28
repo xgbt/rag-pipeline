@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Sequence
-from dataclasses import dataclass
 
 from pydantic import JsonValue
 
@@ -20,44 +19,18 @@ from rag_pipeline.chunkers.splitting import (
     split_units,
 )
 from rag_pipeline.chunkers.tokens import HeuristicTokenCounter
-from rag_pipeline.fingerprints import (
+from rag_pipeline.domain import (
     DEFAULT_EMBEDDING_SIGNATURE,
-    ChunkingSignature,
+    ChunkConfig,
+    ChunkDraft,
+    ChunkOutcome,
     EmbeddingSignature,
+    ParsedDocument,
+    ParseWarning,
+    SectionNode,
     compute_chunk_hash,
 )
-from rag_pipeline.schema import ChunkDraft, ParsedDocument, ParseWarning, SectionNode
 from rag_pipeline.strategies import MetadataExtractor, TokenCounter
-
-
-@dataclass(frozen=True, slots=True)
-class ChunkConfig:
-    """切片参数；默认值对应 M2 基线（500 Token 上限、15% 块内重叠）。"""
-
-    max_tokens: int = 500
-    overlap_ratio: float = 0.15
-
-    def __post_init__(self) -> None:
-        if self.max_tokens <= 0:
-            raise ValueError("max_tokens must be positive")
-        if not 0.0 <= self.overlap_ratio < 1.0:
-            raise ValueError("overlap_ratio must be within [0, 1)")
-
-    def fingerprint(self, tokenizer_signature: str) -> ChunkingSignature:
-        """生成用于 doc_hash 的不可变切片参数身份。"""
-        return ChunkingSignature(
-            max_tokens=self.max_tokens,
-            overlap_ratio=self.overlap_ratio,
-            tokenizer_signature=tokenizer_signature,
-        )
-
-
-@dataclass(frozen=True, slots=True)
-class ChunkOutcome:
-    """切片结果：已填充 sections 与切片告警的文档，以及切片草稿元组。"""
-
-    document: ParsedDocument
-    chunks: tuple[ChunkDraft, ...]
 
 
 def _heading_path(section: SectionNode, nodes: dict[str, SectionNode]) -> list[str]:

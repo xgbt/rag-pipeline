@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import JsonValue
 
-from rag_pipeline.clients.errors import EmbeddingClientError
+from rag_pipeline.domain import EmbeddingClientError
 from rag_pipeline.errors import ContractValidationError
 from rag_pipeline.eval import EvalRunner, reciprocal_rank_fusion
 from rag_pipeline.fingerprints import ChunkingSignature, EmbeddingSignature

@@ -21,18 +21,21 @@ from typing import Protocol, cast
 
 from pydantic import JsonValue, ValidationError
 
-from rag_pipeline.errors import (
-    ContractValidationError,
-    RagPipelineError,
-    RepositoryError,
-    VersionConflictError,
-)
-from rag_pipeline.schema import (
+from rag_pipeline.domain import (
     ActiveVersion,
     ChunkIdentity,
     ParserInfo,
     SearchHit,
     VersionPublication,
+    validate_base_partition,
+    validate_idempotent_replay,
+    validate_publication_models,
+)
+from rag_pipeline.errors import (
+    ContractValidationError,
+    RagPipelineError,
+    RepositoryError,
+    VersionConflictError,
 )
 
 # 当前迁移固定 vector(1024)；配置的 Embedding 维度必须与此一致才能发布。
@@ -441,7 +444,8 @@ class PostgresRepository:
 
     def publish_version(self, publication: VersionPublication) -> None:
         """在单一事务内写入完整版本、复制复用切片并切换生效指针。"""
-        self._validate_publication(publication)
+        validate_publication_models(publication)
+        self._validate_vector_dimension(publication)
         with self._transaction("发布 PostgreSQL 文档版本失败") as (connection, cursor):
             committed = self._publish_in_transaction(cursor, publication)
             if committed:
@@ -500,7 +504,7 @@ class PostgresRepository:
 
         # 5. 校验基线的每个切片都被 unchanged / ready / obsolete 显式覆盖。
         base_chunks = self._load_base_chunks(cursor, publication)
-        self._validate_base_partition(publication, base_chunks)
+        validate_base_partition(publication, base_chunks)
 
         # 6. 首版文档插入 docs 行；旧版本标记 superseded，新版本以 active 写入。
         if not doc_exists:
@@ -554,16 +558,7 @@ class PostgresRepository:
         *,
         current_doc_hash: str | None,
     ) -> None:
-        """校验同 version_id 重放的 doc_hash 与切片身份是否完全一致。"""
-        if current_doc_hash != publication.doc_hash:
-            raise VersionConflictError(
-                "相同 version_id 已生效但 doc_hash 不一致",
-                details={
-                    "source_uri": publication.document.source_uri,
-                    "version_id": publication.version_id,
-                },
-            )
-
+        """读取已有切片身份并委派领域策略校验幂等重放。"""
         cursor.execute(
             _SELECT_VERSION_CHUNKS,
             (publication.document.source_uri, publication.version_id),
@@ -572,20 +567,11 @@ class PostgresRepository:
             _require_text(row[0], "chunk_id"): _require_text(row[1], "chunk_hash")
             for row in cursor.fetchall()
         }
-        ready_hashes = {
-            chunk.draft.chunk_id: chunk.draft.chunk_hash for chunk in publication.ready_chunks
-        }
-        expected_ids = set(ready_hashes) | set(publication.unchanged_ids)
-        if set(active_hashes) != expected_ids or any(
-            active_hashes[chunk_id] != chunk_hash for chunk_id, chunk_hash in ready_hashes.items()
-        ):
-            raise VersionConflictError(
-                "相同 version_id 已生效但切片身份不一致",
-                details={
-                    "source_uri": publication.document.source_uri,
-                    "version_id": publication.version_id,
-                },
-            )
+        validate_idempotent_replay(
+            publication,
+            current_doc_hash=current_doc_hash,
+            active_hashes=active_hashes,
+        )
 
     def _load_base_chunks(
         self,
@@ -610,51 +596,8 @@ class PostgresRepository:
         }
 
     @staticmethod
-    def _validate_base_partition(
-        publication: VersionPublication,
-        base_chunks: Mapping[str, tuple[str, str]],
-    ) -> None:
-        """校验发布请求对基线切片的覆盖是完整且互不重叠的分区。"""
-        base_ids = set(base_chunks)
-        unchanged_ids = set(publication.unchanged_ids)
-        obsolete_ids = set(publication.obsolete_ids)
-        ready_ids = {chunk.draft.chunk_id for chunk in publication.ready_chunks}
-
-        unknown_base_ids = (unchanged_ids | obsolete_ids) - base_ids
-        if unknown_base_ids:
-            raise ContractValidationError(
-                "发布请求包含基线版本中不存在的切片 ID",
-                details={"chunk_ids": cast(JsonValue, sorted(unknown_base_ids))},
-            )
-
-        dropped_ids = base_ids - unchanged_ids - obsolete_ids - ready_ids
-        if dropped_ids:
-            raise ContractValidationError(
-                "发布请求遗漏基线版本切片，必须以 unchanged、ready 或 obsolete 显式覆盖",
-                details={"chunk_ids": cast(JsonValue, sorted(dropped_ids))},
-            )
-
-        section_ids = {section.section_id for section in publication.document.sections}
-        unknown_unchanged_sections = {
-            base_chunks[chunk_id][1]
-            for chunk_id in unchanged_ids
-            if base_chunks[chunk_id][1] not in section_ids
-        }
-        if unknown_unchanged_sections:
-            raise ContractValidationError(
-                "复用切片引用的 Section 不在新版本文档中",
-                details={"section_ids": cast(JsonValue, sorted(unknown_unchanged_sections))},
-            )
-
-    @staticmethod
-    def _validate_publication(publication: VersionPublication) -> None:
-        """写库前校验模型唯一性与 pgvector 固定维度，避免进入事务后失败。"""
-        models = {chunk.embedding.model_name for chunk in publication.ready_chunks}
-        if len(models) > 1:
-            raise ContractValidationError(
-                "单个文档版本只能使用一种 Embedding 模型",
-                details={"model_names": cast(JsonValue, sorted(models))},
-            )
+    def _validate_vector_dimension(publication: VersionPublication) -> None:
+        """校验向量维度符合当前 PostgreSQL/pgvector 迁移的固定维度。"""
         for chunk in publication.ready_chunks:
             if chunk.embedding.dimension != VECTOR_DIMENSION:
                 raise ContractValidationError(

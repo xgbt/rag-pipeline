@@ -1,10 +1,11 @@
-"""跨摄取、评测与持久化共享的版本化数据契约。"""
+"""领域版本化契约与纯数据值对象（schema 0.1.0）。"""
 
 from __future__ import annotations
 
 import base64
 import binascii
 import math
+from dataclasses import dataclass, field
 from typing import Annotated, Final, Literal, Self
 
 from pydantic import (
@@ -440,3 +441,51 @@ class EvalReport(ContractModel):
     groups: dict[str, EvalGroupMetrics] = Field(default_factory=dict)
     cases: list[EvalCaseResult] = Field(min_length=1)
     bad_cases: list[EvalCaseResult] = Field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkOutcome:
+    """切片结果：已填充 sections 与切片告警的文档，以及切片草稿元组。"""
+
+    document: ParsedDocument
+    chunks: tuple[ChunkDraft, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingFailure:
+    """单个切片最终失败后的死信记录，不包含原文或密钥。"""
+
+    source_uri: str
+    chunk_id: str
+    chunk_hash: str
+    attempts: int
+    error_type: str
+    message: str
+    retryable: bool
+    details: dict[str, JsonValue] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, JsonValue]:
+        """转换为死信 JSONL 字段；不包含切片正文或密钥。"""
+        return {
+            "source_uri": self.source_uri,
+            "chunk_id": self.chunk_id,
+            "chunk_hash": self.chunk_hash,
+            "attempts": self.attempts,
+            "error_type": self.error_type,
+            "message": self.message,
+            "retryable": self.retryable,
+            "details": self.details,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingBatchResult:
+    """一次批量向量化的成功与失败结果。"""
+
+    ready_chunks: tuple[ReadyChunk, ...]
+    failures: tuple[EmbeddingFailure, ...]
+
+    @property
+    def complete(self) -> bool:
+        """只有零失败时，文档才具备进入发布阶段的条件。"""
+        return not self.failures

@@ -1,4 +1,4 @@
-"""文档与切片的确定性指纹计算。"""
+"""文档与切片的确定性指纹计算及切片配置值对象。"""
 
 from __future__ import annotations
 
@@ -126,3 +126,25 @@ def compute_chunk_hash(
             "embedding_signature": embedding_signature.to_json_value(),
         }
     )
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkConfig:
+    """切片参数；默认值对应 M2 基线（500 Token 上限、15% 块内重叠）。"""
+
+    max_tokens: int = 500
+    overlap_ratio: float = 0.15
+
+    def __post_init__(self) -> None:
+        if self.max_tokens <= 0:
+            raise ValueError("max_tokens must be positive")
+        if not 0.0 <= self.overlap_ratio < 1.0:
+            raise ValueError("overlap_ratio must be within [0, 1)")
+
+    def fingerprint(self, tokenizer_signature: str) -> ChunkingSignature:
+        """生成用于 doc_hash 的不可变切片参数身份。"""
+        return ChunkingSignature(
+            max_tokens=self.max_tokens,
+            overlap_ratio=self.overlap_ratio,
+            tokenizer_signature=tokenizer_signature,
+        )

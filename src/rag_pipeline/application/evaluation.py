@@ -1,4 +1,4 @@
-"""EvalRunner：向量化问题、执行混合检索并计算 Recall@K / MRR 与 Bad Case。"""
+"""评测应用服务：问题向量化、混合检索、指标汇总与 Bad Case 生成。"""
 
 from __future__ import annotations
 
@@ -6,19 +6,21 @@ import math
 import time
 from collections.abc import Callable, Sequence
 
-from rag_pipeline.clients.errors import EmbeddingClientError
-from rag_pipeline.clients.vectors import normalize_embedding_vector
-from rag_pipeline.errors import ContractValidationError
-from rag_pipeline.eval.retrieval import FusedHit, reciprocal_rank_fusion
-from rag_pipeline.fingerprints import ChunkingSignature, EmbeddingSignature
-from rag_pipeline.repository.base import SearchRepository
-from rag_pipeline.schema import (
+from rag_pipeline.domain import (
+    ChunkingSignature,
+    EmbeddingClientError,
+    EmbeddingSignature,
     EvalCaseResult,
     EvalGroupMetrics,
     EvalHit,
     EvalReport,
+    FusedHit,
     GoldenCase,
+    normalize_embedding_vector,
+    reciprocal_rank_fusion,
 )
+from rag_pipeline.errors import ContractValidationError
+from rag_pipeline.repository.base import SearchRepository
 
 QuestionEmbedder = Callable[[Sequence[str]], list[list[float]]]
 
@@ -65,7 +67,7 @@ class EvalRunner:
         self._clock = clock
 
     def run(self, cases: Sequence[GoldenCase]) -> EvalReport:
-        """执行完整评测；不访问网络除了通过注入的 embed_questions 回调。"""
+        """执行完整评测；除注入的 embed_questions 外不访问网络。"""
         case_list = list(cases)
         if not case_list:
             raise ContractValidationError("评测用例不能为空")

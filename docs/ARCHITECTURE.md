@@ -16,89 +16,68 @@
 - `rag_sources/`（仓库外本地目录）只用于人工 smoke 验证，不将受限全文或大体积二进制
   提交到仓库。
 
-## 2. 阶段、模块与依赖
+## 2. 架构分层、模块与依赖
+
+本仓库采用 DDD-lite 分层：`schema.py` / `fingerprints.py` / `domain.py` 持有领域模型、
+值对象、纯领域策略与端口；`application/` 编排用例；`parsers/`、`chunkers/`、`clients/`、
+`repository/` 与 `runtime.py` 提供适配器；`cli.py` 只负责展示。为避免“为分层而拆文件”，
+领域模型与策略集中为少量内聚模块，而不是每个模型一个文件。
 
 ### 2.1 阶段映射
 
 | 阶段 | 目录/模块 | 输入 → 输出 |
 | --- | --- | --- |
-| M0 契约 | `schema.py`、`errors.py`、`fingerprints.py`、`config.py`、`strategies/` | 定义跨阶段共享契约、身份、错误与环境配置 |
+| M0 领域契约 | `schema.py`、`fingerprints.py`、`domain.py`、`errors.py`、`config.py` | 版本化契约、值对象、领域策略、端口与错误 |
 | M1 解析 | `parsers/` | `Doc` → `ParsedDocument` |
-| M2 切片 | `chunkers/` | `ParsedDocument` → `ParsedDocument(sections)` + `ChunkDraft[]` |
-| M3 增量 | `pipeline/delta.py`、`fingerprints.py` | 文档 + 切片 + `ActiveVersion` → `DeltaPlan` |
-| M4 向量化 | `clients/`、`pipeline/embedding.py`、`runtime.py` | `DeltaPlan.pending_embed` → `ReadyChunk[]` + 死信 |
-| M5 发布 | `pipeline/ingest.py`、`pipeline/workflow.py`、`repository/` | `VersionPublication` → PostgreSQL 原子版本切换 |
-| M6 评测 | `eval/`、`repository/postgres.py` | `GoldenCase[]` → `EvalReport` + 门禁结果 |
+| M2 切片 | `chunkers/`、`fingerprints.py`、`schema.py` | `ParsedDocument` → `ParsedDocument(sections)` + `ChunkDraft[]` |
+| M3 增量 | `domain.py`、`application/ingestion.py` | 文档 + 切片 + `ActiveVersion` → `DeltaPlan` |
+| M4 向量化 | `application/ingestion.py`、`clients/`、`runtime.py` | `DeltaPlan.pending_embed` → `ReadyChunk[]` + 死信 |
+| M5 发布 | `domain.py`、`application/ingestion.py`、`repository/` | `VersionPublication` → PostgreSQL 原子版本切换 |
+| M6 评测 | `domain.py`、`application/evaluation.py`、`eval/__init__.py`、`repository/postgres.py` | `GoldenCase[]` → `EvalReport` + 门禁结果 |
 
-`runtime.py` 是从 `Settings` 派生 `RuntimeIdentity`（切片配置、Token 计数器、
-Embedding 身份）以及构造 Embedding 客户端/批处理器的唯一入口，保证摄取与评测使用同一套
-参数。
+`runtime.py` 是组合根：从 `Settings` 派生 `RuntimeIdentity`（切片配置、Token 计数器、
+Embedding 身份），并装配 `DocumentPreparer`、`IngestWorkflow`、`EvalRunner` 与外部客户端。
+摄取与评测共用同一套运行时身份。
 
 ### 2.2 目录结构
 
 ```text
 src/rag_pipeline/
-├── cli.py                  # 薄展示层：参数校验、阶段调用、文本/JSON 输出
-├── runtime.py              # Settings -> RuntimeIdentity / 客户端 / 批处理器
-├── config.py               # RAG_ 前缀配置（带范围校验）
-├── schema.py               # 版本化 Pydantic 契约（唯一事实来源）
-├── errors.py               # 稳定错误分类与 JSON 安全 details
-├── fingerprints.py         # canonical JSON、doc_hash、chunk_hash 与身份值对象
-├── strategies/
-│   └── base.py             # Parser / Chunker / MetadataExtractor / TokenCounter
-├── parsers/                # 阶段 1
-│   ├── common.py           # 文本规范化、页码映射、管道表渲染、OCR 回退包装
-│   ├── loading.py          # 本地文件 -> Doc
-│   ├── routing.py          # 扩展名/媒体类型路由 FileParser
-│   ├── markdown.py         # Markdown（Frontmatter）/纯文本解析
-│   ├── pdf_probe.py        # PDF 轻量探针与 native/ocr 路由决策
-│   ├── pdf_support.py      # PDF 打开、元数据/标题、find_page_tables 共享辅助
-│   ├── pdf.py              # PyMuPDF 原生提取与表格/跨页/合并单元格还原
-│   ├── ocr_layout.py       # OCR 文本框几何、视觉行、表格候选与识别器
-│   ├── ocr.py              # RapidOCR 引擎懒加载与逐页 OCR 解析器
-│   └── docx.py             # DOCX 结构探针与 python-docx 原生解析
-├── chunkers/               # 阶段 2
-│   ├── sections.py         # ATX 标题 -> SectionNode 树与页码区间
-│   ├── splitting.py        # 纯切分原语：块识别、递归下切、重叠打包、表格拆行
-│   ├── chunker.py          # 章节遍历、上下文前缀、chunk_id/chunk_hash 与打标
-│   ├── tags.py             # JSON 词典驱动的领域标签提取
-│   ├── tokens.py           # HeuristicTokenCounter / TokenizerCounter
-│   └── data/fitness-tags.json
-├── pipeline/               # 阶段 3-5
-│   ├── delta.py            # DeltaPlanner：只读增量计划
-│   ├── embedding.py        # EmbeddingBatcher：并发、重试、死信、向量契约
-│   ├── ingest.py           # 版本 ID、发布组装、IngestPipeline 与 unchanged 判定
-│   └── workflow.py         # DocumentPreparer + IngestWorkflow 阶段编排
-├── clients/                # 阶段 4 外部边界
-│   ├── base.py             # EmbeddingClient / RerankClient Protocol
-│   ├── http.py             # HttpTransport Protocol 与 urllib 实现
-│   ├── errors.py           # EmbeddingClientError（可重试/契约错误）
-│   ├── siliconflow.py      # /v1/embeddings 请求与响应信封校验
-│   └── vectors.py          # 有限数值校验与 float32 归一化
-├── repository/             # 阶段 5 持久化
-│   ├── base.py             # Repository / SearchRepository Protocol
-│   └── postgres.py         # 单事务发布、active_chunks 检索、解析器身份查询
-└── eval/                   # 阶段 6
-    ├── dataset.py          # Golden Dataset JSONL 加载与校验
-    ├── retrieval.py        # RRF 融合
-    ├── runner.py           # EvalRunner：问题向量化、混合检索、指标与 Bad Case
-    └── report.py           # 报告读写与阈值/基线门禁判断
+├── schema.py                  # 版本化领域契约与纯数据值对象（唯一模型事实来源）
+├── fingerprints.py            # doc_hash / chunk_hash / 身份值对象 / ChunkConfig
+├── domain.py                  # 纯领域策略：增量、发布、向量校验、RRF、门禁；重导出常用模型
+├── application/               # 应用层：只依赖领域核心与端口协议
+│   ├── __init__.py
+│   ├── ingestion.py           # DocumentPreparer / DeltaPlanner / IngestPipeline / EmbeddingBatcher / IngestWorkflow
+│   └── evaluation.py          # EvalRunner：问题向量化、混合检索、指标与 Bad Case
+├── pipeline.py                # 兼容入口：旧 pipeline import → application.ingestion
+├── strategies/                # Parser / Chunker / DocumentChunker / MetadataExtractor / TokenCounter 端口
+├── parsers/                   # M1 解析适配器（PyMuPDF / python-docx / RapidOCR）
+├── chunkers/                  # M2 切片实现、标签词典与 Token 计数器
+├── clients/                   # M4 HTTP/Embedding 适配器 + EmbeddingClient/RerankClient 端口
+├── repository/                # M5 Repository/SearchRepository 端口 + PostgreSQL 实现
+├── eval/__init__.py            # M6 数据集/报告 I/O 与评测入口
+├── runtime.py                 # 组合根 + JsonlDeadLetterSink 文件适配器
+├── config.py                  # RAG_ 前缀配置
+├── errors.py                  # 共享错误分类与 JSON 安全 details
+└── cli.py                     # 展示层：参数校验、用例调用、文本/JSON 输出
 ```
 
-外部目录：`migrations/`（PostgreSQL 迁移）、`eval/`（金标、语料、评测口径）、
-`tests/`（离线单测、确定性夹具生成器、可选集成测试）、`docs/`（本文件）。
+`schema.py`、`fingerprints.py`、`strategies/`、`clients/base.py`、`repository/base.py`
+都是上游既有 import 路径，继续作为正式模块使用；`pipeline.py` 是旧 `pipeline` 包的
+兼容入口。领域策略集中放在 `domain.py`，不再为每个值对象/策略拆分独立文件。
 
-### 2.3 依赖方向
+### 2.3 依赖方向与治理规则
 
-- `parsers` → `schema/errors/strategies`，内部共享逻辑放 `parsers/common.py` 与
-  `pdf_support.py`；
-- `chunkers` → `fingerprints/schema/strategies`；
-- `pipeline` → `fingerprints/repository(base)/schema/chunkers/strategies`；
-- `clients` 只依赖 `schema` 契约与标准库，不依赖流水线编排；
-- `repository` 只依赖 `schema/errors`，`psycopg` 在建立连接时延迟导入；
-- `eval` → `clients(向量校验)/schema/repository(base)/fingerprints/errors`；
-- `runtime` 是组合根：依赖 `config + chunkers + clients + pipeline.embedding`；
-- `cli` 只做装配与展示，不包含业务规则；`pipeline/workflow.py` 负责阶段推进。
+- 领域核心（`schema.py`、`fingerprints.py`、`domain.py`）不依赖解析器、HTTP、数据库、
+  文件系统、CLI 或运行时；领域对象不感知 PyMuPDF、RapidOCR、psycopg 等技术细节。
+- `application/` 只依赖领域核心、共享 `errors` 与纯端口模块（`strategies/`、
+  `clients/base.py`、`repository/base.py`），不导入具体适配器或运行时。
+- `parsers/`、`chunkers/`、`clients/http.py`、`clients/siliconflow.py`、
+  `repository/postgres.py`、`eval/` 文件 I/O、`runtime.py` 属于外层实现，只能向内依赖。
+- `runtime.py` 是组合根；`cli.py` 只做参数校验、调用用例和渲染输出。
+- `tests/test_architecture.py` 自动检查领域核心与 `application/` 的 import 方向，
+  违反分层会在 CI 直接失败。
 
 ## 3. 端到端数据流
 
@@ -115,7 +94,7 @@ load_doc(source) ──► Doc
                        │
                        ├─ 仅解析/--chunks：直接输出
                        ▼  IngestWorkflow.plan (M3)
-       repository.get_active_version + DeltaPlanner.plan_against
+       repository.get_active_version + domain.publishing.plan_delta
                        │
                        ▼
       PlannedDocument(active_version, DeltaPlan)
@@ -135,7 +114,7 @@ load_doc(source) ──► Doc
 
 CLI 对应关系：`ingest` 无模式选项只执行 `DocumentPreparer.prepare`；`--dry-run` 追加
 `IngestWorkflow.plan`；`--embed` 追加 `embed`；`--publish` 调用 `publish_document`。
-输出格式与退出码由 `cli.py` 渲染，阶段状态与门禁由 `pipeline/workflow.py` 决定。
+输出格式与退出码由 `cli.py` 渲染，阶段状态与门禁由 `application/ingestion.py` 决定。
 
 ### 3.2 评测链路（M6）
 
@@ -155,7 +134,7 @@ load_golden_cases(dataset) ──► GoldenCase[]
                                   ▼
           Recall@K / MRR / 分组指标 / 延迟 / Bad Case -> EvalReport
                                   │
-          eval.report: write_eval_report + evaluate_gates -> CLI 退出码
+          eval.report: write_eval_report + domain.evaluate_gates -> CLI 退出码
 ```
 
 ## 4. M0：契约、指纹与错误
@@ -180,7 +159,7 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - 解析器只填充 `normalized_markdown`、`page_mappings`、`parser_info`、`warnings`、
   `metadata`；`sections` 由 M2 统一构建。
 
-### 4.2 指纹（`fingerprints.py`）
+### 4.2 指纹与切片配置（`fingerprints.py`）
 
 - Canonical JSON：key 排序、紧凑分隔符、禁止 `NaN/Infinity`，再计算 SHA-256。
 - `doc_hash` 覆盖 `normalized_markdown`、解析器身份（`name/version/route/fallback_reason`，
@@ -344,10 +323,11 @@ load_golden_cases(dataset) ──► GoldenCase[]
   （各分类规范标签列表 + `dictionary_version`）。支持自定义词典路径；修改词典必须升级
   `version`，让 `chunk_hash` 变化触发重算。
 
-## 7. M3：幂等与增量 Diff（`pipeline/delta.py`）
+## 7. M3：幂等与增量 Diff（`domain.py` / `application/ingestion.py`）
 
-- `DeltaPlanner.plan()` 通过 `Repository.get_active_version(source_uri)` 读取基线，
-  不调用任何写接口；`plan_against()` 接受显式 `ActiveVersion | None` 供测试与编排复用。
+- 纯领域策略 `domain.publishing.plan_delta()` 接受显式 `ActiveVersion | None`；
+  `DeltaPlanner` 只是应用层薄包装，`plan()` 通过 `Repository.get_active_version(source_uri)`
+  读取基线且不调用任何写接口。
 - 校验：本次切片 `chunk_id` 唯一；每个 `chunk_hash` 与当前 `embedding_signature` 匹配；
   生效版本必须属于同一 `source_uri`，防止跨文档错误淘汰。
 - 分类：ID 与 hash 均命中 → `unchanged`；新增或同 ID hash 变化 → `pending_embed`；
@@ -355,7 +335,7 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - 计划只记录 `base_version_id` 与 `doc_hash`，`target_version_id` 由发布阶段生成；
   `obsolete_ids` 仅作计划，真正失效切换等新向量成功后在 M5 事务内完成。
 
-## 8. M4：批量 Embedding（`clients/` / `pipeline/embedding.py`）
+## 8. M4：批量 Embedding（`application/ingestion.py` / `clients/`）
 
 ### 8.1 客户端
 
@@ -368,7 +348,8 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - 客户端只校验响应信封：`model` 一致、数量一致、`index` 唯一且在范围内、`embedding`
   为数组，并按 `index` 恢复顺序；错误分类为 `contract_error`（不可重试）、
   `transport_error`/`rate_limited`/`server_error`（可重试）、`unexpected_status` 等。
-- 向量维度、有限数值与 float32 归一化由 `clients/vectors.py` 统一完成。
+- 向量维度、有限数值与 float32 归一化由领域层 `domain.embedding.normalize_embedding_vector`
+  统一完成，位于 `domain.py`。
 
 ### 8.2 批处理与死信
 
@@ -377,9 +358,10 @@ load_golden_cases(dataset) ──► GoldenCase[]
   输出顺序与输入一致。
 - 仅对可重试错误重试：默认最多 3 次，退避 `base * 2^(attempts-1) * (1 + 20% 抖动)`；
   4xx 鉴权/参数错误与响应契约错误不重试。
-- 重试耗尽或不可重试失败时，批内每个切片追加写入 `dead_letter.jsonl`
-  （`RAG_EMBEDDING_DEAD_LETTER_PATH`），字段含 `source_uri/chunk_id/chunk_hash/attempts/
-  error_type/message/retryable/details`，不含 `embedding_text`、`raw_content` 或密钥。
+- 重试耗尽或不可重试失败时，批内每个切片通过 `DeadLetterSink` 端口写出；默认适配器
+  `JsonlDeadLetterSink` 追加写入 `dead_letter.jsonl`（`RAG_EMBEDDING_DEAD_LETTER_PATH`），
+  字段含 `source_uri/chunk_id/chunk_hash/attempts/error_type/message/retryable/details`，
+  不含 `embedding_text`、`raw_content` 或密钥。
 - 其他批次继续处理；`EmbeddingBatchResult.complete == failures 为空` 是文档整体发布门禁。
 - 成功切片产出 `ReadyChunk`（`draft` + `EmbeddingRecord`）。
 
@@ -387,11 +369,12 @@ load_golden_cases(dataset) ──► GoldenCase[]
 
 - `build_runtime_identity(settings)` 统一生成 `chunk_config`、`token_counter`、
   `chunking_signature` 与 `embedding_signature`，摄取和评测共用。
-- `build_embedding_batcher(settings)` 构造批量执行器；`embed_texts_in_batches(settings,
-  texts)` 按批向量化评测问题；`require_embedding_api_key` 在缺密钥时抛
-  `ContractValidationError`。没有待向量化切片时不会触发密钥检查。
+- `build_embedding_batcher(settings)` 构造批量执行器并注入 `JsonlDeadLetterSink`；
+  `build_document_preparer` / `build_ingest_workflow` / `build_eval_runner` 负责组合用例与适配器；
+  `embed_texts_in_batches(settings, texts)` 按批向量化评测问题；`require_embedding_api_key`
+  在缺密钥时抛 `ContractValidationError`。没有待向量化切片时不会触发密钥检查。
 
-## 9. M5：原子发布与 PostgreSQL（`pipeline/` / `repository/`）
+## 9. M5：原子发布与 PostgreSQL（`domain.py` / `application/ingestion.py` / `repository/`）
 
 ### 9.1 存储模型与迁移
 
@@ -408,13 +391,14 @@ load_golden_cases(dataset) ──► GoldenCase[]
   `obsolete_ids` 不复制到新版本，自然退出在线读取集合。
 - 要求 PostgreSQL 16 已安装 `pgvector`；`vector(1024)` 与配置维度必须一致。
 
-### 9.2 版本组装（`pipeline/ingest.py`）
+### 9.2 版本组装（`domain.py`）
 
 - `build_version_id` 基于来源、`doc_hash`、基线版本与切片集合生成确定性
   `ver-<sha256>`；`build_version_publication` 校验 `ready_chunks` 与 `pending_embed` 一一
   对应后组装 `VersionPublication`；`is_current_document` 判定 `active_version` 是否与当前
   文档/切片完全一致。
-- `IngestPipeline.plan` 读取真实生效版本并生成 `DeltaPlan`；`publish` 校验后调用仓库。
+- `IngestPipeline.plan` 读取真实生效版本并生成 `DeltaPlan`；`publish` 调用版本组装策略后
+  再委派仓库发布。领域策略负责版本 ID、发布契约与基线分区校验，仓库不重复实现这些规则。
 
 ### 9.3 事务发布（`repository/postgres.py`）
 
@@ -432,8 +416,11 @@ load_golden_cases(dataset) ──► GoldenCase[]
   6. 首版插入 `docs`，旧版本置 `superseded`，插入新 `doc_versions`/`sections`/`chunks`；
   7. 复制 `unchanged_ids` 到新版本并停用旧版本切片；任一影响行数不符即报错回滚；
   8. 更新 `docs.active_version_id/doc_hash/updated_at`。
-- 写前校验单一模型与 1024 维；只读 `get_active_version`、`vector_search`、
-  `keyword_search`、`list_active_parser_infos` 均在读取后回滚，不产生写入。
+- 写前校验：领域策略 `validate_publication_models` 校验单一 Embedding 模型，
+  `validate_base_partition` 校验基线分区，`validate_idempotent_replay` 校验幂等重放；
+  `PostgresRepository` 只保留 1024 维 pgvector 约束、SQL、锁与事务。只读
+  `get_active_version`、`vector_search`、`keyword_search`、`list_active_parser_infos`
+  均在读取后回滚，不产生写入。
 
 ### 9.4 编排与 CLI
 
@@ -441,10 +428,10 @@ load_golden_cases(dataset) ──► GoldenCase[]
   `pending_embed` 且无待处理项时不构建客户端；`publish_document` 组合门禁：
   未变化 → `unchanged`（不调用 Embedding/不写库）；存在失败 → `embedding_failed`
   （不写库，退出码 1）；全成功 → `publish` 返回 `published` + `VersionPublication`。
-- `cli.py` 不再手工拼装阶段状态，只构造 `RuntimeIdentity`、`DocumentPreparer`、
-  `IngestWorkflow` 并渲染输出；`_create_repository` 保留为测试注入点。
+- `runtime.py` 负责装配 `RuntimeIdentity`、`DocumentPreparer` 与 `IngestWorkflow`；
+  `cli.py` 只调用用例并渲染输出，`_create_repository` 保留为测试注入点。
 
-## 10. M6：离线检索评测（`eval/`）
+## 10. M6：离线检索评测（`domain.py` / `application/evaluation.py` / `eval/`）
 
 ### 10.1 数据集（`dataset.py`）
 
@@ -458,7 +445,7 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - `load_golden_cases` 忽略空行；缺失/不可读抛 `ParseFailedError`；空数据集、重复
   `case_id` 与契约错误抛 `ContractValidationError` 并附行号。
 
-### 10.2 混合检索与融合（`repository/postgres.py` / `retrieval.py`）
+### 10.2 混合检索与融合（`repository/postgres.py` / `domain.py`）
 
 - 向量路：`1 - (embedding <=> query)` 排序，支持 `metadata @> filters`；关键词路：
   `rag_search_tokens` 切分问题并构造 OR `tsquery`，按 `ts_rank` 排序；两路返回
@@ -469,7 +456,7 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - `EvalRunner` 每例取 `RAG_EVAL_CANDIDATE_LIMIT`（默认 20）候选，融合后取
   `RAG_EVAL_TOP_K`（默认 5）。
 
-### 10.3 指标、报告与门禁（`runner.py` / `report.py`）
+### 10.3 指标、报告与门禁（`application/evaluation.py` / `domain.py` / `eval/__init__.py`）
 
 - 证据规则：命中期望 chunk 或 section 即覆盖对应期望键；单例 `Recall@K = 覆盖键数 /
   期望键总数`；`reciprocal_rank` 为首个相关命中排名倒数（无命中为 0）；聚合
@@ -477,8 +464,9 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - `EvalReport` 记录代码版本、数据集版本、解析器版本
   （`name@version/route(fallback)` 去重排序）、Embedding 模型/维度/向量版本、切片参数、
   Top-K/候选/RRF 参数、指标、分组、全部用例与 `bad_cases`（`Recall@K < 1`）。
-- `eval/report.py` 负责 `load_eval_report`（`ParseFailedError`/`ContractValidationError`）、
-  `write_eval_report`（自动创建父目录）与 `evaluate_gates`（阈值 + 基线，带 1e-12 容差）。
+- 纯规则 `domain.evaluate_gates` 负责阈值 + 基线判断（带 1e-12 容差）；
+  `eval/__init__.py` 负责 `load_eval_report`（`ParseFailedError`/`ContractValidationError`）与
+  `write_eval_report`（自动创建父目录）等文件 I/O。
 - CLI `eval` 写出报告后若门禁失败：向 stderr 输出每条失败原因并以退出码 1 结束；
   `RerankClient` 契约保留但首版不启用重排。
 
@@ -524,6 +512,8 @@ load_golden_cases(dataset) ──► GoldenCase[]
 - M6：`FakeSearchRepository` 手算 RRF/Recall/MRR/分组/p95/Bad Case；数据集校验与语料
   切片 ID 复算；CLI 报告、缺密钥、阈值与基线门禁；`PostgresRepository` 检索 SQL 参数
   与行解析；真实集成测试覆盖 `eval` 端到端。
+- 架构门：`tests/test_architecture.py` 检查领域核心/`application` 的依赖方向；
+  `tests/test_domain_policies.py` 覆盖发布领域策略。
 - 质量门：`uv run pytest`、`uv run ruff check .`、`uv run ruff format --check .`、
   `uv run mypy`。新增行为必须同时补测试与文档。
 
@@ -535,3 +525,5 @@ load_golden_cases(dataset) ──► GoldenCase[]
    PDF 跨页拼接、PostgreSQL 事务步骤）必须写明不变量与降级策略。
 4. 新增可选重依赖必须懒加载，并给出 `details.install` 安装提示；不得阻塞离线测试。
 5. 不提交受限全文、大体积二进制、密钥或缓存；优先使用确定性生成器与轻量替身。
+6. 新代码必须从 `schema` / `fingerprints` / `domain` / `application` 导入，禁止在领域层或
+   应用层引用具体适配器；`pipeline.py` 只用于兼容旧调用方。

@@ -9,9 +9,9 @@ from typing import cast
 import pymupdf
 from pydantic import JsonValue
 
+from rag_pipeline.domain import Doc
 from rag_pipeline.errors import ParseFailedError
 from rag_pipeline.parsers.common import source_stem
-from rag_pipeline.schema import Doc
 
 
 def open_pdf(raw_content: bytes, *, source_uri: str) -> pymupdf.Document:

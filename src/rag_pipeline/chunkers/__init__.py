@@ -1,6 +1,6 @@
 """M2 层级切片、章节树、纯文本切分原语与标签提取实现。"""
 
-from rag_pipeline.chunkers.chunker import ChunkConfig, ChunkOutcome, HierarchicalChunker
+from rag_pipeline.chunkers.chunker import HierarchicalChunker
 from rag_pipeline.chunkers.sections import build_sections
 from rag_pipeline.chunkers.splitting import (
     Block,
@@ -16,6 +16,7 @@ from rag_pipeline.chunkers.tokens import (
     build_token_counter,
     token_counter_signature,
 )
+from rag_pipeline.domain import ChunkConfig, ChunkOutcome
 
 __all__ = [
     "DICTIONARY_VERSION",

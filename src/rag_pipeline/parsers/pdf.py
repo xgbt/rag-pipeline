@@ -16,6 +16,7 @@ from typing import cast
 import pymupdf
 from pydantic import JsonValue
 
+from rag_pipeline.domain import Doc, ParsedDocument, ParserInfo, ParseWarning
 from rag_pipeline.parsers.common import (
     apply_ocr_fallback,
     assemble_page_ranges,
@@ -35,7 +36,6 @@ from rag_pipeline.parsers.pdf_support import (
     open_pdf,
     resolve_pdf_title,
 )
-from rag_pipeline.schema import Doc, ParsedDocument, ParserInfo, ParseWarning
 from rag_pipeline.strategies.base import Parser
 
 # 表格还原参数：文本行与表格区域重叠超过该比例即视为表格内容，从纯文本中移除。

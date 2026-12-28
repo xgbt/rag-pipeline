@@ -7,7 +7,7 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import JsonValue
 
-from rag_pipeline.schema import ChunkDraft, Doc, ParsedDocument
+from rag_pipeline.schema import ChunkDraft, ChunkOutcome, Doc, ParsedDocument
 
 
 @runtime_checkable
@@ -25,6 +25,15 @@ class Chunker(Protocol):
 
     def chunk(self, document: ParsedDocument) -> Sequence[ChunkDraft]:
         """返回切片草稿序列；不依赖全局状态以保证可复现。"""
+        ...
+
+
+@runtime_checkable
+class DocumentChunker(Protocol):
+    """生成完整章节树与切片结果的领域服务边界。"""
+
+    def chunk_document(self, document: ParsedDocument) -> ChunkOutcome:
+        """返回补充章节后的文档与切片草稿。"""
         ...
 
 

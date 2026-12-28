@@ -1,6 +1,6 @@
 """命令行入口：只负责参数校验、阶段调用与输出渲染。
 
-流水线阶段编排位于 ``pipeline.workflow``，配置身份装配位于 ``runtime``，
+用例编排位于 ``application``，配置身份装配位于 ``runtime``，
 评测报告读写与门禁位于 ``eval.report``，本模块保持为薄展示层。
 """
 
@@ -13,38 +13,29 @@ from typing import Annotated
 import typer
 
 from rag_pipeline import __version__
-from rag_pipeline.chunkers import FitnessTagExtractor, HierarchicalChunker
+from rag_pipeline.application.ingestion import PreparedDocument, PublishOutcome
 from rag_pipeline.config import Settings
+from rag_pipeline.domain import (
+    SCHEMA_VERSION,
+    DeltaPlan,
+    EmbeddingBatchResult,
+    EvalReport,
+    ParserInfo,
+)
 from rag_pipeline.errors import RagPipelineError
 from rag_pipeline.eval import (
-    EvalRunner,
     evaluate_gates,
     load_eval_report,
     load_golden_cases,
     write_eval_report,
 )
-from rag_pipeline.parsers import FileParser, load_doc
-from rag_pipeline.pipeline import (
-    DeltaPlanner,
-    DocumentPreparer,
-    EmbeddingBatchResult,
-    IngestPipeline,
-    IngestWorkflow,
-    PreparedDocument,
-    PublishOutcome,
-)
+from rag_pipeline.parsers import load_doc
 from rag_pipeline.repository import PostgresRepository
 from rag_pipeline.runtime import (
-    RuntimeIdentity,
-    build_embedding_batcher,
+    build_document_preparer,
+    build_eval_runner,
+    build_ingest_workflow,
     build_runtime_identity,
-    embed_texts_in_batches,
-)
-from rag_pipeline.schema import (
-    SCHEMA_VERSION,
-    DeltaPlan,
-    EvalReport,
-    ParserInfo,
 )
 
 app = typer.Typer(no_args_is_help=True, help="离线 RAG 流水线命令行。")
@@ -53,38 +44,6 @@ app = typer.Typer(no_args_is_help=True, help="离线 RAG 流水线命令行。")
 def _create_repository(settings: Settings) -> PostgresRepository:
     """创建 PostgreSQL Repository；测试通过替换该函数注入内存替身。"""
     return PostgresRepository(settings.database_url)
-
-
-def _build_preparer(identity: RuntimeIdentity) -> DocumentPreparer:
-    """组装阶段 1-2：文件解析器与层级切片器。"""
-    return DocumentPreparer(
-        parser=FileParser(),
-        chunker=HierarchicalChunker(
-            token_counter=identity.token_counter,
-            config=identity.chunk_config,
-            metadata_extractor=FitnessTagExtractor(),
-            embedding_signature=identity.embedding_signature,
-        ),
-    )
-
-
-def _build_workflow(settings: Settings, identity: RuntimeIdentity) -> IngestWorkflow:
-    """组装阶段 3-5：增量计划、批量向量化与版本发布。"""
-    repository = _create_repository(settings)
-    pipeline = IngestPipeline(
-        repository=repository,
-        planner=DeltaPlanner(
-            chunking_signature=identity.chunking_signature,
-            embedding_signature=identity.embedding_signature,
-        ),
-    )
-
-    def embed_plan(plan: DeltaPlan) -> EmbeddingBatchResult:
-        # 仅在确实存在 pending_embed 时才会调用，此时才要求 API Key 并创建客户端。
-        batcher = build_embedding_batcher(settings)
-        return batcher.embed_chunks(plan.document.source_uri, plan.pending_embed)
-
-    return IngestWorkflow(pipeline=pipeline, embed_plan=embed_plan)
 
 
 def _validate_ingest_modes(
@@ -291,7 +250,7 @@ def ingest(
     try:
         settings = Settings()
         identity = build_runtime_identity(settings)
-        prepared = _build_preparer(identity).prepare(load_doc(source))
+        prepared = build_document_preparer(identity).prepare(load_doc(source))
 
         if not (dry_run or embed or publish):
             _write_prepared(
@@ -301,7 +260,7 @@ def ingest(
             )
             return
 
-        workflow = _build_workflow(settings, identity)
+        workflow = build_ingest_workflow(settings, identity, _create_repository(settings))
         planned = workflow.plan(prepared)
 
         if dry_run:
@@ -382,16 +341,12 @@ def eval_command(
             _parser_version_label(info) for info in repository.list_active_parser_infos()
         ]
         baseline_report = load_eval_report(baseline) if baseline is not None else None
-        runner = EvalRunner(
-            repository=repository,
-            embed_questions=lambda questions: embed_texts_in_batches(settings, questions),
-            embedding_signature=identity.embedding_signature,
-            chunking_signature=identity.chunking_signature,
+        runner = build_eval_runner(
+            settings,
+            identity,
+            repository,
             code_version=__version__,
             parser_versions=parser_versions,
-            top_k=settings.eval_top_k,
-            candidate_limit=settings.eval_candidate_limit,
-            rrf_k=settings.eval_rrf_k,
         )
         report = runner.run(cases)
         threshold_recall = min_recall if min_recall is not None else settings.eval_min_recall

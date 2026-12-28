@@ -12,9 +12,9 @@ from itertools import pairwise
 import pymupdf
 from pydantic import JsonValue
 
+from rag_pipeline.domain import ParseWarning
 from rag_pipeline.parsers.common import ParseRoute
 from rag_pipeline.parsers.pdf_support import find_page_tables, open_pdf
-from rag_pipeline.schema import ParseWarning
 
 # 探针尝试收集的内容页数量与最多向后翻看的页数。
 PROBE_CONTENT_PAGE_TARGET = 3

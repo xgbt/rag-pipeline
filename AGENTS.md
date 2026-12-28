@@ -2,12 +2,12 @@
 
 ## Project Structure & Module Organization
 
-- `src/rag_pipeline/` is the installable package and is organized by pipeline stage:
-  - M0 boundaries: `schema.py` (versioned contracts), `errors.py`, `fingerprints.py`, `config.py`, `strategies/`;
+- `src/rag_pipeline/` is the installable package and follows DDD-lite layering:
+  - domain core: `schema.py` (versioned contracts), `fingerprints.py` (identity/hashing), `domain.py` (pure policies), plus `errors.py`, `config.py`;
   - M1 parsing: `parsers/` (`loading`, `routing`, `markdown`, `docx`, `pdf` + `pdf_probe`/`pdf_support`, `ocr` + `ocr_layout`, `common`);
   - M2 chunking/tagging: `chunkers/` (`sections`, `splitting`, `chunker`, `tags`, `tokens`, `data/fitness-tags.json`);
-  - M3–M5 orchestration: `pipeline/` (`delta`, `embedding`, `ingest`, `workflow`);
-  - M4 client boundary: `clients/`; M5 persistence: `repository/`; M6 evaluation: `eval/` (`dataset`, `retrieval`, `runner`, `report`);
+  - M3–M5 orchestration: `application/` (`ingestion`, `evaluation`); `pipeline.py` is a compatibility entry;
+  - M4 client boundary: `clients/`; M5 persistence: `repository/`; M6 evaluation: `domain.py`, `application/evaluation.py`, and `eval/__init__.py` file I/O;
   - wiring/presentation: `runtime.py` (Settings → shared identity/clients) and `cli.py` (thin Typer layer for options, stage calls, rendering).
 - `tests/` holds the pytest suite; `tests/fixture_builders.py` deterministically generates binary fixtures. `eval/` holds the golden dataset, local corpus, and evaluation documentation; `migrations/` holds PostgreSQL/pgvector SQL.
 - `docs/ARCHITECTURE.md` is the living architecture document; update it whenever modules, contracts, warning codes, or milestone status changes.
@@ -27,7 +27,7 @@ M0–M6 are implemented. `DocumentPreparer` (M1+M2) → `IngestWorkflow` (M3–M
 - Target Python 3.12, 4-space indentation, double quotes, 100-character line limit, `from __future__ import annotations`, Ruff import sorting.
 - Use `snake_case` for modules/functions/variables, `PascalCase` for classes, `UPPER_SNAKE_CASE` for constants.
 - Write code comments and docstrings in Chinese; keep identifiers, error codes, and contract fields in English. Complex algorithms and transaction steps must document invariants and fallback behavior.
-- Keep type hints complete (mypy strict). Express dependency boundaries as `Protocol` interfaces and schemas as immutable Pydantic `ContractModel` subclasses. Keep CLI thin: business flow belongs in `pipeline/` and `eval/`, wiring in `runtime.py`.
+- Keep type hints complete (mypy strict). Express dependency boundaries as `Protocol` interfaces and schemas as immutable Pydantic `ContractModel` subclasses. Keep CLI thin: business flow belongs in `application/` and `eval/`, wiring in `runtime.py`. Domain core (`schema.py`, `fingerprints.py`, `domain.py`) and `application/` must not import adapters; `tests/test_architecture.py` enforces this.
 
 ## Testing Guidelines
 
@@ -39,7 +39,7 @@ M0–M6 are implemented. `DocumentPreparer` (M1+M2) → `IngestWorkflow` (M3–M
 
 ## Commit & Pull Request Guidelines
 
-- Use Conventional Commit prefixes with imperative, scoped subjects, e.g. `feat(ingest): add text parser` or `refactor(pipeline): extract ingest workflow`.
+- Use Conventional Commit prefixes with imperative, scoped subjects, e.g. `feat(ingest): add text parser` or `refactor(domain): extract publishing policy`.
 - PRs should explain the change, list validation commands, link a related issue when available, and include tests and documentation updates. No screenshot is required unless CLI output changes visibly.
 
 ## Configuration & Security

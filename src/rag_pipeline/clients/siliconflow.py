@@ -8,8 +8,8 @@ from typing import cast
 
 from pydantic import JsonValue
 
-from rag_pipeline.clients.errors import EmbeddingClientError
 from rag_pipeline.clients.http import HttpTransport, HttpTransportError, UrllibHttpTransport
+from rag_pipeline.domain import EmbeddingClientError
 
 
 class SiliconFlowEmbeddingClient:
